@@ -15,13 +15,8 @@ PHASE7_MODULES = (
     "nhanespy.explore.readiness",
 )
 
-PHASE7_NOTEBOOKS = (
-    "notebooks/phase_7_step_1_missingness_special_code_summaries.ipynb",
-    "notebooks/phase_7_step_2_value_distribution_summaries.ipynb",
-    "notebooks/phase_7_step_3_cycle_comparison_readiness_helpers.ipynb",
-    "notebooks/phase_7_step_4_recipe_inspection_export_serialization.ipynb",
-    "notebooks/phase_7_step_5_selected_public_table_cache_warmup.ipynb",
-    "notebooks/phase_7_step_6_lightweight_visualization_examples.ipynb",
+PACKAGE_NOTEBOOKS = (
+    "notebooks/07_exploration_and_quality_checks.ipynb",
 )
 
 
@@ -43,7 +38,7 @@ def test_phase7_exports_have_module_and_object_docstrings() -> None:
 def test_phase7_notebook_showcases_execute_without_paper_state() -> None:
     """Run notebook code cells as fixture-backed examples without Jupyter."""
 
-    for relative_path in PHASE7_NOTEBOOKS:
+    for relative_path in PACKAGE_NOTEBOOKS:
         path = PROJECT_ROOT / relative_path
         notebook = json.loads(path.read_text(encoding="utf-8"))
         namespace: dict[str, object] = {"__name__": "__phase7_notebook__"}

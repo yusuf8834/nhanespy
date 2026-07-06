@@ -40,22 +40,19 @@ exposed through their submodules and marked experimental.
 
 ## Examples
 
-Start with the Phase 1 notebook:
+Start with the curated notebook path:
 
 ```text
-notebooks/phase1_minimal_workflow.ipynb
+notebooks/README.md
+notebooks/01_quickstart.ipynb
 ```
 
-It demonstrates metadata search, offline dataset building, cleaning labels and
-missing codes, and an optional live CDC download cell.
+The notebooks are organized by capability rather than development phase:
+quickstart, public table access, metadata/codebooks, safe participant joins,
+cross-cycle harmonization, recipe dataset building, and exploration/quality
+checks.
 
-For Phase 2 metadata/cache examples that run without live network access:
-
-```text
-notebooks/phase2_metadata_workflow.ipynb
-```
-
-The same workflow is also available as a script for quick automated checks:
+For a scriptable metadata/cache example that runs without live network access:
 
 ```bash
 uv run python examples/phase2_metadata_workflow.py
@@ -64,11 +61,6 @@ uv run python examples/phase2_metadata_workflow.py
 These examples demonstrate loading the generated metadata bundle, parsing
 cached CDC-style codebook HTML fixtures, inspecting documentation cache records,
 triggering table-key diagnostics, and printing `nhanespy.doctor()` output.
-
-Further notebooks cover later capabilities: R `nhanesA`-parity codebook,
-translation, and table-summary APIs (`notebooks/phase_4_step_*`), cross-cycle
-dataset builders (`notebooks/phase_6_step_*`), and exploration/summary tools
-(`notebooks/phase_7_step_*`).
 
 Raw public NHANES tables can also be loaded by table name:
 
