@@ -1,0 +1,19 @@
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local runtime outputs
+.cache/
+.venv/
+.nhanespy-export
+.nhanespy-export-manifest.json
+dist/
+build/

@@ -1,0 +1,214 @@
+{
+  "cycles": [
+    {
+      "cycle_id": "2017-2018",
+      "end_year": 2018,
+      "name": "2017-2018",
+      "start_year": 2017,
+      "suffix": "J"
+    }
+  ],
+  "ingestion_status": [
+    {
+      "checked_at": "2026-04-22T00:00:00+00:00",
+      "source_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
+      "stage": "metadata",
+      "status": "generated",
+      "table_name": "DEMO_J"
+    },
+    {
+      "checked_at": "2026-04-22T00:00:00+00:00",
+      "source_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.htm",
+      "stage": "metadata",
+      "status": "generated",
+      "table_name": "BMX_J"
+    },
+    {
+      "checked_at": "2026-04-22T00:00:00+00:00",
+      "source_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/TCHOL_J.htm",
+      "stage": "metadata",
+      "status": "generated",
+      "table_name": "TCHOL_J"
+    }
+  ],
+  "source_snapshots": [
+    {
+      "description": "Generated sample-table metadata from cached CDC docs.",
+      "generated_at": "2026-04-22T00:00:00+00:00",
+      "snapshot_id": "generated-cdc-2017-2018-sample",
+      "source_kind": "cached-cdc-docs",
+      "source_url": "tests/fixtures/docs"
+    }
+  ],
+  "tables": [
+    {
+      "component": "Demographics",
+      "cycle": "2017-2018",
+      "description": "Demographic Variables and Sample Weights",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.XPT",
+      "name": "DEMO_J",
+      "source_snapshot_id": "generated-cdc-2017-2018-sample",
+      "table_id": "DEMO_J",
+      "table_key": {
+        "is_unique": true,
+        "key_columns": [
+          "SEQN"
+        ],
+        "notes": "Generated Phase 2 sample table key hint.",
+        "seqn_is_unique": true,
+        "supports_person_join": true
+      },
+      "use_constraints": "None"
+    },
+    {
+      "component": "Examination",
+      "cycle": "2017-2018",
+      "description": "Body Measures",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.XPT",
+      "name": "BMX_J",
+      "source_snapshot_id": "generated-cdc-2017-2018-sample",
+      "table_id": "BMX_J",
+      "table_key": {
+        "is_unique": true,
+        "key_columns": [
+          "SEQN"
+        ],
+        "notes": "Generated Phase 2 sample table key hint.",
+        "seqn_is_unique": true,
+        "supports_person_join": true
+      },
+      "use_constraints": "None"
+    },
+    {
+      "component": "Laboratory",
+      "cycle": "2017-2018",
+      "description": "Cholesterol - Total",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/TCHOL_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/TCHOL_J.XPT",
+      "name": "TCHOL_J",
+      "source_snapshot_id": "generated-cdc-2017-2018-sample",
+      "table_id": "TCHOL_J",
+      "table_key": {
+        "is_unique": true,
+        "key_columns": [
+          "SEQN"
+        ],
+        "notes": "Generated Phase 2 sample table key hint.",
+        "seqn_is_unique": true,
+        "supports_person_join": true
+      },
+      "use_constraints": "None"
+    }
+  ],
+  "variables": [
+    {
+      "data_type": "identifier",
+      "description": "Respondent sequence number",
+      "english_text": "Respondent sequence number.",
+      "missing_codes": [],
+      "name": "SEQN",
+      "sas_label": "Respondent sequence number",
+      "source_variable_order": 1,
+      "table": "DEMO_J",
+      "target": "Both males and females 0 YEARS - 150 YEARS",
+      "unit": null,
+      "value_labels": [],
+      "variable_id": "DEMO_J.SEQN"
+    },
+    {
+      "data_type": "numeric",
+      "description": "Age in years at screening",
+      "english_text": "Age in years at screening",
+      "missing_codes": [
+        {
+          "action": "missing",
+          "code": ".",
+          "meaning": "Missing",
+          "source_label": "Missing"
+        }
+      ],
+      "name": "RIDAGEYR",
+      "sas_label": "Age in years at screening",
+      "source_variable_order": 2,
+      "table": "DEMO_J",
+      "target": "Both males and females 0 YEARS - 150 YEARS",
+      "unit": "years",
+      "value_labels": [],
+      "variable_id": "DEMO_J.RIDAGEYR"
+    },
+    {
+      "data_type": "categorical",
+      "description": "Gender",
+      "english_text": "Gender of the participant.",
+      "missing_codes": [
+        {
+          "action": "missing",
+          "code": ".",
+          "meaning": "Missing",
+          "source_label": "Missing"
+        }
+      ],
+      "name": "RIAGENDR",
+      "sas_label": "Gender",
+      "source_variable_order": 3,
+      "table": "DEMO_J",
+      "target": "Both males and females 0 YEARS - 150 YEARS",
+      "unit": null,
+      "value_labels": [
+        {
+          "code": 1,
+          "label": "Male"
+        },
+        {
+          "code": 2,
+          "label": "Female"
+        }
+      ],
+      "variable_id": "DEMO_J.RIAGENDR"
+    },
+    {
+      "data_type": "numeric",
+      "description": "Body Mass Index (kg/m**2)",
+      "english_text": "Body Mass Index (kg/m**2)",
+      "missing_codes": [
+        {
+          "action": "missing",
+          "code": ".",
+          "meaning": "Missing",
+          "source_label": "Missing"
+        }
+      ],
+      "name": "BMXBMI",
+      "sas_label": "Body Mass Index (kg/m**2)",
+      "source_variable_order": 2,
+      "table": "BMX_J",
+      "target": "Both males and females 2 YEARS - 150 YEARS",
+      "unit": "kg/m2",
+      "value_labels": [],
+      "variable_id": "BMX_J.BMXBMI"
+    },
+    {
+      "data_type": "numeric",
+      "description": "Total Cholesterol (mg/dL)",
+      "english_text": "Total Cholesterol (mg/dL)",
+      "missing_codes": [
+        {
+          "action": "missing",
+          "code": ".",
+          "meaning": "Missing",
+          "source_label": "Missing"
+        }
+      ],
+      "name": "LBXTC",
+      "sas_label": "Total Cholesterol (mg/dL)",
+      "source_variable_order": 2,
+      "table": "TCHOL_J",
+      "target": "Both males and females 6 YEARS - 150 YEARS",
+      "unit": "mg/dL",
+      "value_labels": [],
+      "variable_id": "TCHOL_J.LBXTC"
+    }
+  ]
+}

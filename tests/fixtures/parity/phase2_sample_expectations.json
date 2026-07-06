@@ -1,0 +1,144 @@
+{
+  "codebook": {
+    "DEMO_J": {
+      "description": "Demographic Variables and Sample Weights",
+      "variables": {
+        "RIAGENDR": {
+          "code_rows": [
+            {
+              "Code or Value": "1",
+              "Value Description": "Male"
+            },
+            {
+              "Code or Value": "2",
+              "Value Description": "Female"
+            },
+            {
+              "Code or Value": ".",
+              "Value Description": "Missing"
+            }
+          ],
+          "english_text": "Gender of the participant.",
+          "sas_label": "Gender",
+          "target": "Both males and females 0 YEARS - 150 YEARS"
+        }
+      }
+    },
+    "BMX_J": {
+      "description": "Body Measures",
+      "variables": {
+        "BMXBMI": {
+          "english_text": "Body Mass Index (kg/m**2)",
+          "sas_label": "Body Mass Index (kg/m**2)",
+          "target": "Both males and females 2 YEARS - 150 YEARS",
+          "unit": "kg/m2"
+        }
+      }
+    },
+    "TCHOL_J": {
+      "description": "Cholesterol - Total",
+      "variables": {
+        "LBXTC": {
+          "english_text": "Total Cholesterol (mg/dL)",
+          "sas_label": "Total Cholesterol (mg/dL)",
+          "target": "Both males and females 6 YEARS - 150 YEARS",
+          "unit": "mg/dL"
+        }
+      }
+    }
+  },
+  "dataset_rows": {
+    "BMX_J": {
+      "columns": [
+        "SEQN",
+        "BMXBMI"
+      ],
+      "row_count": 2
+    },
+    "DEMO_J": {
+      "columns": [
+        "SEQN",
+        "RIDAGEYR",
+        "RIAGENDR"
+      ],
+      "row_count": 2
+    },
+    "TCHOL_J": {
+      "columns": [
+        "SEQN",
+        "LBXTC"
+      ],
+      "row_count": 2
+    }
+  },
+  "search": {
+    "blood pressure": [],
+    "body": [
+      "BMXBMI"
+    ],
+    "cholesterol": [
+      "LBXTC"
+    ],
+    "gender": [
+      "RIAGENDR"
+    ]
+  },
+  "tables": {
+    "BMX_J": {
+      "component": "Examination",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/BMX_J.XPT",
+      "key_columns": [
+        "SEQN"
+      ]
+    },
+    "DEMO_J": {
+      "component": "Demographics",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.XPT",
+      "key_columns": [
+        "SEQN"
+      ]
+    },
+    "TCHOL_J": {
+      "component": "Laboratory",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/TCHOL_J.htm",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/TCHOL_J.XPT",
+      "key_columns": [
+        "SEQN"
+      ]
+    }
+  },
+  "variables": {
+    "BMXBMI": {
+      "data_type": "numeric",
+      "table": "BMX_J",
+      "unit": "kg/m2"
+    },
+    "LBXTC": {
+      "data_type": "numeric",
+      "table": "TCHOL_J",
+      "unit": "mg/dL"
+    },
+    "RIAGENDR": {
+      "data_type": "categorical",
+      "labels": {
+        "1": "Male",
+        "2": "Female"
+      },
+      "missing_codes": {
+        ".": "Missing"
+      },
+      "table": "DEMO_J"
+    },
+    "RIDAGEYR": {
+      "data_type": "numeric",
+      "table": "DEMO_J",
+      "unit": "years"
+    },
+    "SEQN": {
+      "data_type": "identifier",
+      "table": "DEMO_J"
+    }
+  }
+}

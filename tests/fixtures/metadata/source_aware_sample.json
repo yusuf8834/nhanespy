@@ -1,0 +1,91 @@
+{
+  "source_snapshots": [
+    {
+      "snapshot_id": "cdc-2017-2018-phase1-sample",
+      "source_kind": "cdc-docs",
+      "source_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/",
+      "generated_at": "2026-04-22",
+      "description": "Phase 1 sample metadata seeded from CDC documentation pages."
+    }
+  ],
+  "cycles": [
+    {
+      "cycle_id": "2017-2018",
+      "name": "2017-2018",
+      "start_year": 2017,
+      "end_year": 2018,
+      "suffix": "J"
+    }
+  ],
+  "tables": [
+    {
+      "table_id": "DEMO_J",
+      "name": "DEMO_J",
+      "description": "Demographic Variables and Sample Weights",
+      "component": "Demographics",
+      "cycle": "2017-2018",
+      "file_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.XPT",
+      "doc_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
+      "use_constraints": "None",
+      "source_snapshot_id": "cdc-2017-2018-phase1-sample",
+      "table_key": {
+        "key_columns": ["SEQN"],
+        "is_unique": true,
+        "seqn_is_unique": true,
+        "supports_person_join": true,
+        "notes": "Person-level table expected to be safe for one-row-per-SEQN joins."
+      }
+    }
+  ],
+  "variables": [
+    {
+      "variable_id": "DEMO_J.SEQN",
+      "name": "SEQN",
+      "description": "Respondent sequence number",
+      "table": "DEMO_J",
+      "data_type": "identifier",
+      "sas_label": "Respondent sequence number",
+      "english_text": "Respondent sequence number.",
+      "target": "Both males and females 0 YEARS - 150 YEARS",
+      "source_variable_order": 1
+    },
+    {
+      "variable_id": "DEMO_J.RIAGENDR",
+      "name": "RIAGENDR",
+      "description": "Gender",
+      "table": "DEMO_J",
+      "data_type": "categorical",
+      "sas_label": "Gender",
+      "english_text": "Gender of the participant.",
+      "target": "Both males and females 0 YEARS - 150 YEARS",
+      "source_variable_order": 4,
+      "value_labels": [
+        {
+          "code": 1,
+          "label": "Male"
+        },
+        {
+          "code": 2,
+          "label": "Female"
+        }
+      ],
+      "missing_codes": [
+        {
+          "code": ".",
+          "meaning": "Missing",
+          "source_label": "Missing",
+          "action": "missing"
+        }
+      ]
+    }
+  ],
+  "ingestion_status": [
+    {
+      "table_name": "DEMO_J",
+      "stage": "docs",
+      "status": "available",
+      "checked_at": "2026-04-22",
+      "source_url": "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm"
+    }
+  ]
+}

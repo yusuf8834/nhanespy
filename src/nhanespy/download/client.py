@@ -1,0 +1,278 @@
+"""Download and parse NHANES XPT source files."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import BinaryIO
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse, urlunparse
+from urllib.request import urlopen
+
+import pandas as pd
+
+from nhanespy.cache import cached_xpt_path
+from nhanespy.metadata import TableMetadata
+from nhanespy.options import (
+    DEFAULT_NHANES_BASE_URL,
+    resolve_cache_dir,
+    resolve_retries,
+    resolve_retry_delay,
+    resolve_source_base_url,
+    resolve_timeout,
+)
+
+
+class NHANESDownloadError(RuntimeError):
+    """Raised when an NHANES source file cannot be downloaded."""
+
+
+class NHANESParseError(RuntimeError):
+    """Raised when an NHANES source file cannot be parsed."""
+
+
+UrlOpener = Callable[[str, float], BinaryIO]
+
+
+def normalize_nhanes_url(url: str, *, base_url: str | None = None) -> str:
+    """Return an absolute NHANES URL.
+
+    Parameters
+    ----------
+    url
+        Absolute CDC URL or an NHANES path beginning with ``"/Nchs/"``.
+    base_url
+        Optional base URL. When omitted, package options and
+        ``NHANES_TABLE_BASE`` are used if set, otherwise
+        ``"https://wwwn.cdc.gov"`` is used. Explicit ``base_url`` overrides the
+        package option.
+
+    Returns
+    -------
+    str
+        Absolute URL.
+
+    Raises
+    ------
+    ValueError
+        If the URL is empty or not absolute after normalization.
+
+    Examples
+    --------
+    >>> normalize_nhanes_url("/Nchs/Nhanes/2017-2018/DEMO_J.XPT")
+    'https://wwwn.cdc.gov/Nchs/Nhanes/2017-2018/DEMO_J.XPT'
+    """
+
+    cleaned = url.strip()
+    if not cleaned:
+        raise ValueError("NHANES URL is required")
+
+    base = resolve_source_base_url(base_url)
+    parsed = urlparse(cleaned)
+    if parsed.scheme and parsed.netloc:
+        if base is None:
+            return cleaned
+        default = urlparse(DEFAULT_NHANES_BASE_URL)
+        if (
+            parsed.netloc.casefold() == default.netloc.casefold()
+            and parsed.path.casefold().startswith("/nchs/")
+        ):
+            replacement = urlparse(base)
+            return urlunparse(
+                (
+                    replacement.scheme,
+                    replacement.netloc,
+                    parsed.path,
+                    parsed.params,
+                    parsed.query,
+                    parsed.fragment,
+                )
+            )
+        return cleaned
+
+    if cleaned.casefold().startswith("/nchs/"):
+        root = (base or "").strip()
+        root = root.rstrip("/") or DEFAULT_NHANES_BASE_URL
+        return f"{root}{cleaned}"
+
+    raise ValueError(f"NHANES URL must be absolute or start with '/Nchs/': {url}")
+
+
+def _open_url(url: str, timeout: float) -> BinaryIO:
+    return urlopen(url, timeout=timeout)
+
+
+def download_xpt_file(
+    url: str,
+    *,
+    cache_dir: str | Path | None = None,
+    overwrite: bool = False,
+    timeout: float | None = None,
+    retries: int | None = None,
+    retry_delay: float | None = None,
+    opener: UrlOpener = _open_url,
+) -> Path:
+    """Download an NHANES XPT file into the local cache.
+
+    Parameters
+    ----------
+    url
+        Absolute CDC URL or NHANES path beginning with ``"/Nchs/"``.
+    cache_dir
+        Optional cache root.
+    overwrite
+        If ``True``, download even when the cache file already exists.
+    timeout
+        Per-attempt timeout in seconds. When omitted, package options are used.
+    retries
+        Number of retry attempts after the initial attempt. When omitted,
+        package options are used.
+    retry_delay
+        Delay in seconds between attempts.
+    opener
+        Injectable URL opener used by tests.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the cached XPT file.
+
+    Raises
+    ------
+    NHANESDownloadError
+        If all download attempts fail.
+    """
+
+    normalized_url = normalize_nhanes_url(url)
+    resolved_cache_dir = resolve_cache_dir(cache_dir)
+    resolved_timeout = resolve_timeout(timeout)
+    resolved_retries = resolve_retries(retries)
+    resolved_retry_delay = resolve_retry_delay(retry_delay)
+    destination = cached_xpt_path(normalized_url, resolved_cache_dir)
+    if destination.exists() and not overwrite:
+        return destination
+
+    attempts = max(0, resolved_retries) + 1
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with opener(normalized_url, resolved_timeout) as response:
+                payload = response.read()
+            destination.write_bytes(payload)
+            return destination
+        except (OSError, HTTPError, URLError) as exc:
+            last_error = exc
+            if attempt < attempts and resolved_retry_delay > 0:
+                time.sleep(resolved_retry_delay)
+
+    raise NHANESDownloadError(
+        f"Could not download NHANES XPT file from {normalized_url}"
+    ) from last_error
+
+
+def read_xpt_file(path: str | Path) -> pd.DataFrame:
+    """Read an NHANES XPT file into a pandas DataFrame.
+
+    Parameters
+    ----------
+    path
+        Local XPT file path.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Parsed XPT data.
+
+    Raises
+    ------
+    NHANESParseError
+        If pandas cannot parse the file.
+    """
+
+    source = Path(path)
+    try:
+        return pd.read_sas(source, format="xport")
+    except Exception as exc:
+        raise NHANESParseError(f"Could not parse NHANES XPT file: {source}") from exc
+
+
+def load_xpt_from_url(
+    url: str,
+    *,
+    cache_dir: str | Path | None = None,
+    overwrite: bool = False,
+    timeout: float | None = None,
+    retries: int | None = None,
+) -> pd.DataFrame:
+    """Download or load an NHANES XPT file and parse it with pandas.
+
+    Parameters
+    ----------
+    url
+        Absolute CDC URL or NHANES path beginning with ``"/Nchs/"``.
+    cache_dir
+        Optional cache root.
+    overwrite
+        If ``True``, refresh the cached file before parsing.
+    timeout
+        Per-attempt download timeout in seconds. When omitted, package options
+        are used.
+    retries
+        Number of retry attempts after the initial attempt. When omitted,
+        package options are used.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Parsed XPT data.
+    """
+
+    path = download_xpt_file(
+        url,
+        cache_dir=resolve_cache_dir(cache_dir),
+        overwrite=overwrite,
+        timeout=resolve_timeout(timeout),
+        retries=resolve_retries(retries),
+    )
+    return read_xpt_file(path)
+
+
+def load_table(
+    table: TableMetadata,
+    *,
+    cache_dir: str | Path | None = None,
+    overwrite: bool = False,
+    timeout: float | None = None,
+    retries: int | None = None,
+) -> pd.DataFrame:
+    """Download or load an NHANES table from table metadata.
+
+    Parameters
+    ----------
+    table
+        Table metadata containing the source XPT URL.
+    cache_dir
+        Optional cache root.
+    overwrite
+        If ``True``, refresh the cached file before parsing.
+    timeout
+        Per-attempt download timeout in seconds. When omitted, package options
+        are used.
+    retries
+        Number of retry attempts after the initial attempt. When omitted,
+        package options are used.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Parsed table data.
+    """
+
+    return load_xpt_from_url(
+        table.file_url,
+        cache_dir=resolve_cache_dir(cache_dir),
+        overwrite=overwrite,
+        timeout=resolve_timeout(timeout),
+        retries=resolve_retries(retries),
+    )
