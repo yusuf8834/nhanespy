@@ -14,17 +14,20 @@ not as one participant observed over time.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 import pandas as pd
 
-from nhanespy.cycles import NHANESCycle, normalize_cycle
+from nhanespy.cycles import NHANESCycle, cycle_for_table, normalize_cycle
+from nhanespy.download import PublicTable, list_public_tables, normalize_table_name
 from nhanespy.download import table as load_nhanes_table
 from nhanespy.mapping import (
     AVAILABLE_STATUSES,
     MappingRecord,
+    MappingStatus,
     SourceTableMapping,
     SourceVariableMapping,
     mapping_records_to_dataframe,
@@ -39,6 +42,17 @@ from .participant import (
 )
 
 TableLoader = Callable[[str], pd.DataFrame] | Mapping[str, pd.DataFrame]
+PublishedTables = Iterable[str | PublicTable] | Literal["auto"] | None
+
+
+class UnpublishedTableWarning(UserWarning):
+    """Warn that requested NHANES tables were skipped as never published.
+
+    :func:`build_cross_cycle_participant_table` emits this warning once per
+    build, naming every skipped table, when a requested table failed to load
+    and the CDC public table manifest shows that it was never published for
+    that cycle (or was withdrawn).
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +147,7 @@ def build_cross_cycle_participant_table(
     cycle_start_year_column: str = "nhanes_cycle_start_year",
     cycle_end_year_column: str = "nhanes_cycle_end_year",
     errors: Literal["raise", "ignore"] = "raise",
+    published_tables: PublishedTables = "auto",
 ) -> CrossCycleBuildResult:
     """Build a safe participant-level table across NHANES cycles.
 
@@ -173,6 +188,32 @@ def build_cross_cycle_participant_table(
     errors
         ``"raise"`` raises on load failures or unsafe participant keys.
         ``"ignore"`` records diagnostics and skips failing source tables.
+        In both modes, a table that CDC never published for a cycle is
+        skipped as described under ``published_tables``.
+    published_tables
+        Which tables CDC published, used only after a table fails to load to
+        tell an expected gap (for example ``BPXO_I``: the oscillometric blood
+        pressure table starts in 2017) from a real failure.
+
+        ``"auto"`` (default) fetches the CDC public table manifest
+        (:func:`nhanespy.download.list_public_tables`, cached like other
+        manifest pages) the first time a table fails, but only when the
+        default CDC loader is used (``table_loader`` omitted or
+        :func:`nhanespy.download.table`). Custom loaders, such as the
+        in-memory mappings used in tests and notebooks, keep the plain
+        load-error behavior. An iterable of table names or
+        :class:`nhanespy.download.PublicTable` records (for example the
+        output of ``nhanespy.manifest()``) is used as the published list
+        with any loader and without network access. ``None`` turns the check
+        off so every load failure is handled by ``errors``.
+
+        A failed table is skipped instead of raised when the list contains
+        at least one table for the same cycle but not this table, or lists
+        it as withdrawn. Its diagnostics row gets status ``"table_unavailable"``
+        (or ``"withdrawn"``) and action ``"skipped"``, and one
+        :class:`UnpublishedTableWarning` names all skipped tables. If the
+        manifest itself cannot be fetched, the original load error is
+        handled by ``errors`` exactly as without this check.
 
     Returns
     -------
@@ -183,7 +224,10 @@ def build_cross_cycle_participant_table(
     ------
     ValueError
         If no mappings can be constructed, ``errors`` is invalid, or a required
-        source table fails to load or validate while ``errors="raise"``.
+        source table fails to load or validate while ``errors="raise"``. Also
+        raised with ``errors="raise"`` when a source family was never
+        published in any requested cycle, which usually means a misspelled
+        family or table name.
     TypeError
         If ``mappings`` contains unsupported record types.
 
@@ -194,6 +238,18 @@ def build_cross_cycle_participant_table(
     duplicate participant keys before merging and returns diagnostics/provenance
     alongside the combined DataFrame. The output is a repeated
     cross-sectional table, not a longitudinal panel.
+
+    Examples
+    --------
+    Blood pressure moved from ``BPX`` to ``BPXO`` in 2017-March 2020, so
+    ``BPXO_I`` and ``P_BPX`` were never published. They are skipped with
+    a warning, while any other failure still raises:
+
+    >>> result = build_cross_cycle_participant_table(  # doctest: +SKIP
+    ...     cycles=["2015-2016", "2017-2020"],
+    ...     source_families=["DEMO", "BPX", "BPXO"],
+    ... )
+    >>> result.diagnostics.query("status == 'table_unavailable'")  # doctest: +SKIP
     """
 
     if errors not in {"raise", "ignore"}:
@@ -208,8 +264,10 @@ def build_cross_cycle_participant_table(
 
     table_mappings = _table_mappings_from_records(mapping_records)
     loader = table_loader if table_loader is not None else load_nhanes_table
+    publication = _PublicationCheck.from_option(published_tables, loader=loader)
 
     diagnostics: list[CrossCycleDiagnostic] = []
+    unpublished: list[SourceTableMapping] = []
     source_rows: list[dict[str, object]] = []
     combined_frames: list[pd.DataFrame] = []
 
@@ -223,11 +281,18 @@ def build_cross_cycle_participant_table(
             try:
                 frame = _load_source_table(mapping.source_table, loader)
             except Exception as exc:
+                gap_status, check_note = publication.gap_status(mapping)
+                if gap_status is not None:
+                    diagnostics.append(
+                        _unpublished_table_diagnostic(mapping, gap_status, exc)
+                    )
+                    unpublished.append(mapping)
+                    continue
                 diagnostics.append(_load_error_diagnostic(mapping, exc))
                 if errors == "raise":
                     raise ValueError(
                         f"Could not load table {mapping.source_table} "
-                        f"for cycle {mapping.cycle.label}: {exc}"
+                        f"for cycle {mapping.cycle.label}: {exc}{check_note}"
                     ) from exc
                 continue
 
@@ -279,6 +344,12 @@ def build_cross_cycle_participant_table(
                 table_mappings=cycle_mappings,
             )
         )
+
+    _report_unpublished_tables(
+        unpublished,
+        loaded_families={row["source_family"] for row in source_rows},
+        errors=errors,
+    )
 
     data = (
         pd.concat(combined_frames, ignore_index=True, sort=False)
@@ -408,6 +479,129 @@ def _load_source_table(table_name: str, loader: TableLoader) -> pd.DataFrame:
     return loader(table_name)
 
 
+@dataclass(slots=True)
+class _PublicationCheck:
+    """Lazily decide whether a table that failed to load was never published.
+
+    ``source`` is ``None`` (check disabled), ``"auto"`` (fetch the CDC public
+    manifest on first use), or the caller's iterable of names/records.
+    """
+
+    source: Iterable[str | PublicTable] | Literal["auto"] | None
+    _statuses: dict[str, str] | None = field(default=None, init=False)
+    _cycle_ids: frozenset[str] = field(default=frozenset(), init=False)
+    _fetch_error: Exception | None = field(default=None, init=False)
+
+    @classmethod
+    def from_option(
+        cls,
+        published_tables: PublishedTables,
+        *,
+        loader: TableLoader,
+    ) -> _PublicationCheck:
+        if isinstance(published_tables, str):
+            if published_tables != "auto":
+                raise ValueError(
+                    "published_tables must be 'auto', None, or an iterable "
+                    "of table names or PublicTable records"
+                )
+            if loader is not load_nhanes_table:
+                return cls(None)
+            return cls("auto")
+        if published_tables is None:
+            return cls(None)
+        check = cls(published_tables)
+        check._index(published_tables)
+        return check
+
+    def gap_status(
+        self,
+        mapping: SourceTableMapping,
+    ) -> tuple[MappingStatus | None, str]:
+        """Return a gap status for an unpublished table and a note for errors."""
+
+        if self.source is None:
+            return None, ""
+        if self._statuses is None and self._fetch_error is None:
+            try:
+                self._index(
+                    list_public_tables(include_restricted=True, include_withdrawn=True)
+                )
+            except Exception as exc:  # network, cache, or parse failure
+                self._fetch_error = exc
+        if self._fetch_error is not None:
+            return None, (
+                " (could not check the CDC public table manifest: "
+                f"{self._fetch_error})"
+            )
+
+        assert self._statuses is not None
+        status = self._statuses.get(str(mapping.source_table))
+        if status == "available":
+            return None, ""
+        if status == "withdrawn":
+            return MappingStatus.WITHDRAWN, ""
+        if status == "restricted":
+            return MappingStatus.RESTRICTED_OR_LIMITED_ACCESS, ""
+        if status is None and mapping.cycle.cycle_id in self._cycle_ids:
+            return MappingStatus.TABLE_UNAVAILABLE, ""
+        return None, ""
+
+    def _index(self, records: Iterable[str | PublicTable]) -> None:
+        statuses: dict[str, str] = {}
+        for record in records:
+            if isinstance(record, PublicTable):
+                name, status = record.table, record.status
+            else:
+                name, status = str(record), "available"
+            statuses[normalize_table_name(name)] = status
+        cycle_ids: set[str] = set()
+        for name in statuses:
+            try:
+                cycle_ids.add(cycle_for_table(name).cycle_id)
+            except ValueError:
+                continue
+        self._statuses = statuses
+        self._cycle_ids = frozenset(cycle_ids)
+
+
+def _report_unpublished_tables(
+    unpublished: list[SourceTableMapping],
+    *,
+    loaded_families: set[object],
+    errors: str,
+) -> None:
+    if not unpublished:
+        return
+    never_published = sorted(
+        {
+            mapping.source_family
+            for mapping in unpublished
+            if mapping.source_family not in loaded_families
+        }
+    )
+    if never_published and errors == "raise":
+        tried = ", ".join(
+            mapping.source_table
+            for mapping in unpublished
+            if mapping.source_family in never_published
+        )
+        raise ValueError(
+            "No requested cycle has a published table for source "
+            f"family {', '.join(never_published)} (tried {tried}). "
+            "Check the family name, or pass errors='ignore' to skip it."
+        )
+    skipped = ", ".join(
+        f"{mapping.source_table} ({mapping.cycle.label})" for mapping in unpublished
+    )
+    warnings.warn(
+        f"Skipped {len(unpublished)} NHANES table(s) that CDC did not publish "
+        f"for the requested cycle: {skipped}. See result.diagnostics.",
+        UnpublishedTableWarning,
+        stacklevel=3,
+    )
+
+
 def _skipped_mapping_diagnostic(mapping: SourceTableMapping) -> CrossCycleDiagnostic:
     return CrossCycleDiagnostic(
         cycle_id=mapping.cycle.cycle_id,
@@ -436,6 +630,32 @@ def _load_error_diagnostic(
         action="skipped",
         required=mapping.required,
         message=str(exc),
+    )
+
+
+def _unpublished_table_diagnostic(
+    mapping: SourceTableMapping,
+    status: MappingStatus,
+    exc: Exception,
+) -> CrossCycleDiagnostic:
+    reason = (
+        "is listed as withdrawn in"
+        if status is MappingStatus.WITHDRAWN
+        else "is not listed as a public download in"
+    )
+    return CrossCycleDiagnostic(
+        cycle_id=mapping.cycle.cycle_id,
+        cycle_label=mapping.cycle.label,
+        source_family=mapping.source_family,
+        source_table=mapping.source_table,
+        stage="load",
+        status=status.value,
+        action="skipped",
+        required=mapping.required,
+        message=(
+            f"{mapping.source_table} {reason} the CDC public table manifest "
+            f"for {mapping.cycle.label}; skipped. Load error: {exc}"
+        ),
     )
 
 
@@ -566,5 +786,6 @@ def _diagnostics_to_dataframe(
 __all__ = [
     "CrossCycleBuildResult",
     "CrossCycleDiagnostic",
+    "UnpublishedTableWarning",
     "build_cross_cycle_participant_table",
 ]

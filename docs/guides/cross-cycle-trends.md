@@ -5,15 +5,90 @@ current practical approach.
 
 ## Current State
 
-NHANESPy already supports raw loading of public tables across many cycles.
-However, the higher-level metadata-backed builder is still one-cycle only.
+`nhanespy.dataset.build_cross_cycle_participant_table` builds a repeated
+cross-sectional participant table across cycles. You give it cycles and
+cycle-neutral table families. For each cycle it loads one table per family
+(`BPX` becomes `BPX_I` for 2015-2016 and `P_BPX` for 2017-March 2020),
+rejects tables without exactly one row per `SEQN`, merges the tables of that
+cycle on `SEQN`, adds the cycle columns described below, and stacks the
+cycles. It returns a `CrossCycleBuildResult` with:
 
-That means the current practical route for trend work is:
+- `data`: the combined participant table
+- `diagnostics`: one row per table and stage (`load`, `merge`) with a
+  `status` such as `loaded`, `merged`, `load_error`, `key_error`, or
+  `table_unavailable`, and an `action` such as `loaded` or `skipped`
+- `sources`: provenance for every table that was loaded
+- `mappings`: the table mappings the build used
 
-1. load raw public tables cycle by cycle
-2. apply careful, documented variable mappings
-3. merge only tables that are safe at the person level
-4. document fallback variables and cross-cycle caveats
+### Example: blood pressure across a device change
+
+NHANES measured blood pressure with a mercury sphygmomanometer (`BPX`
+tables) through 2017-2018 and with an oscillometric device (`BPXO`) from
+2017-2018 on. Request both families and the builder takes whichever exists in
+each cycle:
+
+```python
+from nhanespy.dataset import build_cross_cycle_participant_table
+from nhanespy.features import add_blood_pressure_averages
+
+result = build_cross_cycle_participant_table(
+    cycles=["2015-2016", "2017-2020"],
+    source_families=["DEMO", "BPX", "BPXO"],
+)
+# UnpublishedTableWarning: Skipped 2 NHANES table(s) that CDC did not publish
+# for the requested cycle: BPXO_I (2015-2016), P_BPX (2017-March 2020
+# pre-pandemic). See result.diagnostics.
+
+result.diagnostics.query("action == 'skipped'")[
+    ["source_table", "cycle_label", "status"]
+]
+#   source_table                   cycle_label             status
+# 2       BPXO_I                     2015-2016  table_unavailable
+# 6        P_BPX  2017-March 2020 pre-pandemic  table_unavailable
+
+bp = add_blood_pressure_averages(result.data)
+bp.groupby(["nhanes_cycle_id", "BP_METHOD"])[
+    ["BP_SYSTOLIC_AVG", "BP_DIASTOLIC_AVG", "BP_PULSE_AVG"]
+].mean().round(1)
+#                                      BP_SYSTOLIC_AVG  BP_DIASTOLIC_AVG  BP_PULSE_AVG
+# nhanes_cycle_id       BP_METHOD
+# 2015-2016             auscultatory             120.4              66.6          74.6
+# prepandemic-2017-2020 oscillometric            119.8              71.6          71.9
+```
+
+The means are unweighted, for illustration only. `add_blood_pressure_averages`
+puts the average systolic, diastolic, and pulse from either device into one
+set of columns and records the device in `BP_METHOD`. It treats zero readings
+as missing. When a 2017-2018 participant has readings from both devices, the
+oscillometric readings are used by default (`prefer="auscultatory"` switches
+this). The two devices do not measure identically and no correction is
+applied; see the function docstring for the NCHS comparison study.
+
+### Tables that were never published
+
+Not every family exists in every cycle. When a table fails to load, the
+builder checks whether CDC published it:
+
+- A table missing from the CDC public table manifest for that cycle (or
+  listed as withdrawn) is skipped. Its diagnostics row gets status
+  `table_unavailable` (or `withdrawn`) and action `skipped`, and one
+  `UnpublishedTableWarning` names every skipped table.
+- Any other failure, such as a network error or a broken file, still raises
+  with the default `errors="raise"`. `errors="ignore"` records it as
+  `load_error` and continues.
+- A family that is unpublished in every requested cycle raises, because that
+  usually means a misspelled family name.
+- If the manifest itself cannot be fetched, the original load error is
+  handled as if there were no check.
+
+The `published_tables` argument controls the check:
+
+- `"auto"` (default): download the CDC manifest the first time a table fails.
+  This happens only with the default CDC loader. A custom `table_loader`
+  (such as a dict of DataFrames) keeps plain load errors.
+- a list of table names or the records from `nhanespy.manifest()`: use that
+  list with any loader, without network access.
+- `None`: no check; every load failure is handled by `errors`.
 
 ## Planned Package Direction
 

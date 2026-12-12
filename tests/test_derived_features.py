@@ -8,6 +8,7 @@ import pytest
 from nhanespy.features import (
     DerivedFeatureResult,
     DerivedFeatureSpec,
+    add_blood_pressure_averages,
     add_dentition_count_features,
     add_oscillometric_blood_pressure_averages,
     add_pure_tone_average_features,
@@ -309,3 +310,172 @@ def test_derive_dentition_count_features_reports_missing_components() -> None:
     assert "DENTITION_NATURAL_TEETH_COUNT" not in result.data.columns
     assert result.report.loc[0, "status"] == "skipped_missing_sources"
     assert result.report.loc[0, "missing_variables"] == "OHX02TC"
+
+
+# Smallest positive IBM float: what some XPT readers (and frames loaded
+# outside NHANESPy) hold for a recorded 0.
+XPT_ZERO = 5.397605346934028e-79
+
+
+def _cross_device_frame() -> pd.DataFrame:
+    """Rows as a 2015-2016 + 2017-2018 + 2017-2020 cross-cycle build has them."""
+
+    nan = float("nan")
+    return pd.DataFrame(
+        {
+            "SEQN": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            # auscultatory (BPX): rows 1-4
+            "BPXSY1": [120.0, 130.0, 140.0, 110.0, nan, nan],
+            "BPXSY2": [124.0, 134.0, nan, nan, nan, nan],
+            "BPXSY3": [nan, 138.0, nan, nan, nan, nan],
+            "BPXSY4": [128.0, nan, nan, nan, nan, nan],
+            "BPXDI1": [0.0, 80.0, 90.0, 0.0, nan, nan],
+            "BPXDI2": [70.0, XPT_ZERO, nan, XPT_ZERO, nan, nan],
+            "BPXDI3": [nan, 84.0, nan, nan, nan, nan],
+            "BPXDI4": [74.0, nan, nan, nan, nan, nan],
+            "BPXPLS": [60.0, 70.0, 80.0, 90.0, nan, nan],
+            "BPXPULS": [1.0, 1.0, 2.0, 1.0, nan, nan],
+            # oscillometric (BPXO): row 3 has both devices (2017-2018), row 5 only
+            "BPXOSY1": [nan, nan, 150.0, nan, 118.0, nan],
+            "BPXOSY2": [nan, nan, 152.0, nan, 122.0, nan],
+            "BPXOSY3": [nan, nan, nan, nan, nan, nan],
+            "BPXODI1": [nan, nan, 95.0, nan, 76.0, nan],
+            "BPXODI2": [nan, nan, 97.0, nan, 78.0, nan],
+            "BPXODI3": [nan, nan, nan, nan, nan, nan],
+            "BPXOPLS1": [nan, nan, 81.0, nan, 64.0, nan],
+            "BPXOPLS2": [nan, nan, 83.0, nan, 66.0, nan],
+            "BPXOPLS3": [nan, nan, nan, nan, nan, nan],
+        }
+    )
+
+
+@pytest.mark.parametrize("zero", [0.0, XPT_ZERO])
+def test_add_blood_pressure_averages_treats_zero_readings_as_missing(
+    zero: float,
+) -> None:
+    frame = pd.DataFrame(
+        {
+            "BPXSY1": [120.0, 130.0],
+            "BPXSY2": [124.0, 134.0],
+            "BPXDI1": [zero, zero],
+            "BPXDI2": [80.0, zero],
+            "BPXPLS": [70.0, 72.0],
+        }
+    )
+
+    result = add_blood_pressure_averages(frame)
+
+    assert result["BP_DIASTOLIC_AVG"].iloc[0] == 80.0
+    # All diastolic readings zero: missing, not 0.
+    assert pd.isna(result["BP_DIASTOLIC_AVG"].iloc[1])
+    assert result["BP_SYSTOLIC_AVG"].tolist() == [122.0, 132.0]
+    assert result["BP_METHOD"].tolist() == ["auscultatory", "auscultatory"]
+
+
+def test_add_blood_pressure_averages_combines_devices_into_one_column_set() -> None:
+    frame = _cross_device_frame()
+
+    result = add_blood_pressure_averages(frame)
+
+    systolic = result["BP_SYSTOLIC_AVG"].tolist()
+    diastolic = result["BP_DIASTOLIC_AVG"].tolist()
+    pulse = result["BP_PULSE_AVG"].tolist()
+    # Row 1: four auscultatory readings, diastolic 0 dropped.
+    assert systolic[0] == pytest.approx((120 + 124 + 128) / 3)
+    assert diastolic[0] == 72.0
+    assert pulse[0] == 60.0  # BPXPLS rate, never the BPXPULS code
+    # Row 2: near-zero XPT diastolic dropped.
+    assert systolic[1] == 134.0
+    assert diastolic[1] == 82.0
+    # Row 3: both devices (2017-2018); oscillometric wins by default.
+    assert (systolic[2], diastolic[2], pulse[2]) == (151.0, 96.0, 82.0)
+    # Row 4: only zero diastolic readings.
+    assert systolic[3] == 110.0
+    assert pd.isna(diastolic[3])
+    # Row 5: oscillometric only.
+    assert (systolic[4], diastolic[4], pulse[4]) == (120.0, 77.0, 65.0)
+    # Row 6: no readings.
+    assert pd.isna(systolic[5]) and pd.isna(diastolic[5]) and pd.isna(pulse[5])
+    assert result["BP_METHOD"].tolist()[:5] == [
+        "auscultatory",
+        "auscultatory",
+        "oscillometric",
+        "auscultatory",
+        "oscillometric",
+    ]
+    assert pd.isna(result["BP_METHOD"].iloc[5])
+    assert result.loc[:, frame.columns].equals(frame)
+    assert "BP_SYSTOLIC_AVG" not in frame.columns
+
+
+def test_add_blood_pressure_averages_can_prefer_auscultatory() -> None:
+    result = add_blood_pressure_averages(_cross_device_frame(), prefer="auscultatory")
+
+    row = result.iloc[2]
+    assert (row["BP_SYSTOLIC_AVG"], row["BP_DIASTOLIC_AVG"], row["BP_PULSE_AVG"]) == (
+        140.0,
+        90.0,
+        80.0,
+    )
+    assert row["BP_METHOD"] == "auscultatory"
+    assert result["BP_METHOD"].iloc[4] == "oscillometric"
+
+
+def test_add_blood_pressure_averages_does_not_mix_devices_within_a_row() -> None:
+    frame = pd.DataFrame(
+        {"BPXOSY1": [118.0], "BPXSY1": [120.0], "BPXDI1": [80.0], "BPXPLS": [70.0]}
+    )
+
+    result = add_blood_pressure_averages(frame)
+
+    assert result["BP_METHOD"].iloc[0] == "oscillometric"
+    assert result["BP_SYSTOLIC_AVG"].iloc[0] == 118.0
+    assert pd.isna(result["BP_DIASTOLIC_AVG"].iloc[0])
+    assert pd.isna(result["BP_PULSE_AVG"].iloc[0])
+
+
+def test_add_blood_pressure_averages_min_count_and_single_device_frames() -> None:
+    frame = pd.DataFrame(
+        {"BPXOSY1": [118.0, 120.0], "BPXOSY2": [122.0, None], "BPXODI1": [70, 72]}
+    )
+
+    result = add_blood_pressure_averages(frame, min_count=2, method_name="device")
+
+    assert result["BP_SYSTOLIC_AVG"].iloc[0] == 120.0
+    assert pd.isna(result["BP_SYSTOLIC_AVG"].iloc[1])
+    assert pd.isna(result["BP_DIASTOLIC_AVG"].iloc[0])  # one reading < min_count
+    assert result["device"].iloc[0] == "oscillometric"
+    assert pd.isna(result["device"].iloc[1])
+
+
+def test_add_blood_pressure_averages_validates_inputs() -> None:
+    with pytest.raises(KeyError, match="No blood pressure systolic columns"):
+        add_blood_pressure_averages(pd.DataFrame({"BPXPLS": [70.0]}))
+    with pytest.raises(ValueError, match="prefer must be"):
+        add_blood_pressure_averages(
+            pd.DataFrame({"BPXSY1": [120.0]}),
+            prefer="mercury",  # type: ignore[arg-type]
+        )
+
+
+def test_derive_oscillometric_blood_pressure_pulse_fallback_uses_bpxpls() -> None:
+    frame = pd.DataFrame(
+        {
+            "SEQN": [1.0, 2.0],
+            "BPXSY1": [120.0, 130.0],
+            "BPXSY2": [122.0, 132.0],
+            "BPXSY3": [124.0, 134.0],
+            "BPXDI1": [80.0, 82.0],
+            "BPXDI2": [80.0, 82.0],
+            "BPXDI3": [80.0, 82.0],
+            "BPXPLS": [64.0, 88.0],
+            "BPXPULS": [1.0, 2.0],
+        }
+    )
+    mapping = _mapping("BPXOPLS_AVG", ("BPXOPLS1",), fallback_variables=("BPXPLS",))
+
+    result = derive_oscillometric_blood_pressure_averages(frame, mappings=(mapping,))
+
+    assert result.data["BPXOPLS_AVG"].tolist() == [64.0, 88.0]
+    pulse_report = result.report.set_index("feature").loc["BPXOPLS_AVG"]
+    assert pulse_report["used_fallback_variables"] == "BPXPLS"

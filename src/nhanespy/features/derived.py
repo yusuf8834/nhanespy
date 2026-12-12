@@ -345,7 +345,7 @@ def derive_oscillometric_blood_pressure_averages(
     pulse_columns: Sequence[str] = ("BPXOPLS1", "BPXOPLS2", "BPXOPLS3"),
     systolic_fallback_columns: Sequence[str] = ("BPXSY1", "BPXSY2", "BPXSY3"),
     diastolic_fallback_columns: Sequence[str] = ("BPXDI1", "BPXDI2", "BPXDI3"),
-    pulse_fallback_columns: Sequence[str] = ("BPXPULS",),
+    pulse_fallback_columns: Sequence[str] = ("BPXPLS",),
     min_count: int = 1,
     errors: Literal["ignore", "raise"] = "ignore",
 ) -> DerivedFeatureResult:
@@ -364,7 +364,8 @@ def derive_oscillometric_blood_pressure_averages(
         Preferred oscillometric measurement columns.
     systolic_fallback_columns, diastolic_fallback_columns, pulse_fallback_columns
         Alternative auscultatory or pulse columns used when preferred columns
-        are absent.
+        are absent. The pulse fallback is ``BPXPLS`` (60-second pulse rate);
+        ``BPXPULS`` is a regular/irregular code and is not a pulse rate.
     min_count
         Minimum nonmissing measurements required per output.
     errors
@@ -379,7 +380,10 @@ def derive_oscillometric_blood_pressure_averages(
     Notes
     -----
     The helper preserves raw readings. Fallback columns may differ in
-    measurement protocol, so the report marks them explicitly.
+    measurement protocol, so the report marks them explicitly. Fallback is
+    decided per column set for the whole frame, not per row, and zero
+    readings are averaged as recorded. For a cross-cycle frame without
+    mapping records, use :func:`add_blood_pressure_averages`.
     """
 
     result = frame.copy()
@@ -407,6 +411,188 @@ def derive_oscillometric_blood_pressure_averages(
         result = derived.data
         reports.append(derived.report)
     return DerivedFeatureResult(result, _concat_reports(reports))
+
+
+_AUSCULTATORY_BLOOD_PRESSURE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "systolic": ("BPXSY1", "BPXSY2", "BPXSY3", "BPXSY4"),
+    "diastolic": ("BPXDI1", "BPXDI2", "BPXDI3", "BPXDI4"),
+    "pulse": ("BPXPLS",),
+}
+_OSCILLOMETRIC_BLOOD_PRESSURE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "systolic": ("BPXOSY1", "BPXOSY2", "BPXOSY3"),
+    "diastolic": ("BPXODI1", "BPXODI2", "BPXODI3"),
+    "pulse": ("BPXOPLS1", "BPXOPLS2", "BPXOPLS3"),
+}
+# Readings below this value are not measurements: auscultatory diastolic
+# readings can be recorded as 0. NHANESPy's reader returns 0.0, but frames
+# loaded elsewhere (or with ``normalize_tiny_zeroes=False``) can hold about
+# 5.4e-79 for that 0.
+_MIN_VALID_BLOOD_PRESSURE_READING = 1.0
+
+
+def add_blood_pressure_averages(
+    frame: pd.DataFrame,
+    *,
+    prefer: Literal["oscillometric", "auscultatory"] = "oscillometric",
+    systolic_name: str = "BP_SYSTOLIC_AVG",
+    diastolic_name: str = "BP_DIASTOLIC_AVG",
+    pulse_name: str = "BP_PULSE_AVG",
+    method_name: str = "BP_METHOD",
+    min_count: int = 1,
+) -> pd.DataFrame:
+    """Add one systolic, diastolic, and pulse average across BP devices.
+
+    NHANES measured blood pressure by auscultation (mercury sphygmomanometer,
+    ``BPX`` tables) through 2017-2018 and with an oscillometric device
+    (Omron HEM-907XL, ``BPXO`` tables) from 2017-2018 on. After a
+    cross-cycle build the same measurement is spread across two column sets.
+    This helper averages whichever set each row has into one set of output
+    columns and records the device used, so it needs no mapping records.
+
+    Parameters
+    ----------
+    frame
+        Participant DataFrame, for example ``result.data`` from
+        :func:`nhanespy.dataset.build_cross_cycle_participant_table`. It must
+        contain at least one systolic reading column of either device. Other
+        reading columns may be absent and are treated as missing.
+    prefer
+        Device used when a row has valid systolic readings from both devices,
+        which happens in 2017-2018 when ``BPX_J`` and ``BPXO_J`` are both
+        loaded. ``"oscillometric"`` (default) matches 2017-March 2020 and
+        later cycles; use ``"auscultatory"`` to match 1999-2016 instead.
+    systolic_name, diastolic_name, pulse_name
+        Output columns for the mean systolic BP (mm Hg), mean diastolic BP
+        (mm Hg), and mean pulse (beats per minute).
+    method_name
+        Output column naming the device each row's averages came from:
+        ``"oscillometric"``, ``"auscultatory"``, or missing when the row has
+        no usable systolic readings.
+    min_count
+        Minimum number of valid systolic readings a device needs for a row to
+        use it, and minimum number of valid readings for each output mean.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Copy of ``frame`` with the four output columns appended. Raw
+        readings are not changed.
+
+    Raises
+    ------
+    KeyError
+        If ``frame`` has no systolic reading column from either device.
+    ValueError
+        If ``prefer`` is not ``"oscillometric"`` or ``"auscultatory"``.
+
+    Notes
+    -----
+    Source columns:
+
+    * auscultatory: ``BPXSY1``-``BPXSY4``, ``BPXDI1``-``BPXDI4``, and
+      ``BPXPLS`` (60-second palpated pulse). The fourth reading is only taken
+      when an earlier one was interrupted or incomplete, and it is averaged
+      like the others. ``BPXPULS`` is a regular/irregular code, not a rate,
+      and is not used.
+    * oscillometric: ``BPXOSY1``-``BPXOSY3``, ``BPXODI1``-``BPXODI3``, and
+      ``BPXOPLS1``-``BPXOPLS3`` (device pulse).
+
+    Each output is the mean of the valid readings of the chosen device. The
+    device is chosen per row from its systolic readings, and all three
+    outputs come from that one device; devices are never mixed within a
+    row. CDC documents that auscultatory diastolic BP "can be zero". Readings
+    below 1 (zero, or the ~5.4e-79 value that some readers and frames loaded
+    elsewhere hold for zero) are treated as missing, following Health,
+    United States ("Blood pressure readings of 0 mm Hg are not included in
+    the estimates"). If every
+    diastolic reading of a row is zero the diastolic average is missing,
+    not 0. Oscillometric tables contain no zero readings.
+
+    The two devices do not measure identically, and pooling them mixes
+    protocols. In the NCHS 2017-2018 comparison study (Ostchega et al.,
+    *Vital Health Stat* 2(187), 2021, https://doi.org/10.15620/cdc:104185)
+    the auscultatory minus oscillometric mean difference in adults was
+    1.5 mm Hg systolic and -1.3 mm Hg diastolic (Abstract, p. 1). The
+    differences varied by subgroup and were largest for the extra-large
+    adult cuff, and the Bland-Altman plots suggest proportional bias for
+    diastolic BP (Discussion, p. 11). The report does not give a conversion
+    between devices. This helper applies no correction; keep ``method_name``
+    in models or stratify by it.
+
+    Examples
+    --------
+    >>> frame = pd.DataFrame(
+    ...     {
+    ...         "BPXSY1": [120.0, None],
+    ...         "BPXDI1": [0.0, None],
+    ...         "BPXDI2": [80.0, None],
+    ...         "BPXOSY1": [None, 130.0],
+    ...         "BPXODI1": [None, 85.0],
+    ...     }
+    ... )
+    >>> add_blood_pressure_averages(frame)[
+    ...     ["BP_SYSTOLIC_AVG", "BP_DIASTOLIC_AVG", "BP_METHOD"]
+    ... ]
+       BP_SYSTOLIC_AVG  BP_DIASTOLIC_AVG      BP_METHOD
+    0            120.0              80.0   auscultatory
+    1            130.0              85.0  oscillometric
+    """
+
+    if prefer not in {"oscillometric", "auscultatory"}:
+        raise ValueError("prefer must be 'oscillometric' or 'auscultatory'")
+    devices = {
+        "auscultatory": _AUSCULTATORY_BLOOD_PRESSURE_COLUMNS,
+        "oscillometric": _OSCILLOMETRIC_BLOOD_PRESSURE_COLUMNS,
+    }
+    if not any(
+        column in frame.columns
+        for columns in devices.values()
+        for column in columns["systolic"]
+    ):
+        raise KeyError(
+            "No blood pressure systolic columns found; expected BPXSY1-4 "
+            "(auscultatory) or BPXOSY1-3 (oscillometric)"
+        )
+
+    averages = {
+        device: {
+            measure: _valid_reading_mean(frame, columns, min_count=min_count)
+            for measure, columns in measures.items()
+        }
+        for device, measures in devices.items()
+    }
+    other = "auscultatory" if prefer == "oscillometric" else "oscillometric"
+    use_preferred = averages[prefer]["systolic"].notna()
+    use_other = ~use_preferred & averages[other]["systolic"].notna()
+
+    result = frame.copy()
+    for measure, name in (
+        ("systolic", systolic_name),
+        ("diastolic", diastolic_name),
+        ("pulse", pulse_name),
+    ):
+        result[name] = (
+            averages[prefer][measure]
+            .where(use_preferred)
+            .fillna(averages[other][measure].where(use_other))
+        )
+    method = pd.Series(pd.NA, index=frame.index, dtype="string")
+    method[use_preferred] = prefer
+    method[use_other] = other
+    result[method_name] = method
+    return result
+
+
+def _valid_reading_mean(
+    frame: pd.DataFrame,
+    columns: Sequence[str],
+    *,
+    min_count: int,
+) -> pd.Series:
+    present = [column for column in columns if column in frame.columns]
+    values = frame.loc[:, present].apply(pd.to_numeric, errors="coerce")
+    values = values.where(values >= _MIN_VALID_BLOOD_PRESSURE_READING)
+    return values.mean(axis=1, skipna=True).where(values.count(axis=1).ge(min_count))
 
 
 def add_pure_tone_average_features(
@@ -806,6 +992,7 @@ def _join_values(values: Sequence[str]) -> str | None:
 __all__ = [
     "DerivedFeatureResult",
     "DerivedFeatureSpec",
+    "add_blood_pressure_averages",
     "add_dentition_count_features",
     "add_oscillometric_blood_pressure_averages",
     "add_pure_tone_average_features",

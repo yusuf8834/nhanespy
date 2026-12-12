@@ -3,6 +3,7 @@
 from .derived import (
     DerivedFeatureResult,
     DerivedFeatureSpec,
+    add_blood_pressure_averages,
     add_dentition_count_features,
     add_oscillometric_blood_pressure_averages,
     add_pure_tone_average_features,
@@ -21,6 +22,7 @@ from .dictionary import (
 __all__ = [
     "DerivedFeatureResult",
     "DerivedFeatureSpec",
+    "add_blood_pressure_averages",
     "add_oscillometric_blood_pressure_averages",
     "add_dentition_count_features",
     "add_pure_tone_average_features",

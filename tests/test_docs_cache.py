@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager
+from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from nhanespy.cache import (
@@ -212,6 +214,17 @@ class DocumentationCacheTests(unittest.TestCase):
                 )
 
             self.assertEqual(opener.call_count, 2)
+
+    def test_cache_html_document_does_not_retry_not_found(self) -> None:
+        url = "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2015/DataFiles/BPXO_I.htm"
+        error = HTTPError(url, 404, "Not Found", Message(), io.BytesIO(b""))
+        opener = Mock(side_effect=error)
+        with workspace_temp_dir() as tmp:
+            with self.assertRaises(NHANESDownloadError):
+                cache_html_document(url, cache_dir=tmp, retries=2, opener=opener)
+
+        self.assertEqual(opener.call_count, 1)
+        self.assertTrue(error.fp.closed)
 
 
 if __name__ == "__main__":

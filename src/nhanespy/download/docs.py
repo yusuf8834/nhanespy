@@ -25,6 +25,7 @@ from nhanespy.options import (
 from .client import (
     DEFAULT_NHANES_BASE_URL,
     NHANESDownloadError,
+    _finish_failed_attempt,
     _open_url,
     normalize_nhanes_url,
 )
@@ -232,7 +233,8 @@ def cache_html_document(
         are used.
     retries
         Number of retry attempts after the initial attempt. When omitted,
-        package options are used.
+        package options are used. HTTP 4xx responses other than 408 and 429
+        are not retried.
     retry_delay
         Delay in seconds between attempts. When omitted, package options are
         used.
@@ -292,6 +294,8 @@ def cache_html_document(
             return record
         except (OSError, HTTPError, URLError) as exc:
             last_error = exc
+            if not _finish_failed_attempt(exc):
+                break
             if attempt < attempts and resolved_retry_delay > 0:
                 time.sleep(resolved_retry_delay)
 
@@ -329,7 +333,8 @@ def cache_table_document(
         are used.
     retries
         Number of retry attempts after the initial attempt. When omitted,
-        package options are used.
+        package options are used. HTTP 4xx responses other than 408 and 429
+        are not retried.
     retry_delay
         Delay in seconds between attempts. When omitted, package options are
         used.

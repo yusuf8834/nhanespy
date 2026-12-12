@@ -4,6 +4,7 @@ from .builder import DatasetBuildError, build_dataset, get
 from .cross_cycle import (
     CrossCycleBuildResult,
     CrossCycleDiagnostic,
+    UnpublishedTableWarning,
     build_cross_cycle_participant_table,
 )
 from .participant import (
@@ -37,6 +38,7 @@ __all__ = [
     "RecipeDerivedFeature",
     "RecipeSource",
     "RecipeVariable",
+    "UnpublishedTableWarning",
     "build_dataset",
     "build_cross_cycle_participant_table",
     "build_cross_sectional_dataset",

@@ -103,6 +103,26 @@ def _open_url(url: str, timeout: float) -> BinaryIO:
     return urlopen(url, timeout=timeout)
 
 
+# 4xx responses (for example 404 for a table CDC never published) will not
+# change on retry, except request timeout and rate limiting.
+_RETRYABLE_CLIENT_ERROR_CODES = frozenset({408, 429})
+
+
+def _finish_failed_attempt(exc: BaseException) -> bool:
+    """Close an HTTP error response and report whether to retry.
+
+    Returns ``False`` for HTTP 4xx responses other than 408 and 429, and
+    ``True`` for 5xx responses, timeouts, and connection errors.
+    """
+
+    if not isinstance(exc, HTTPError):
+        return True
+    exc.close()
+    return exc.code < 400 or exc.code >= 500 or (
+        exc.code in _RETRYABLE_CLIENT_ERROR_CODES
+    )
+
+
 def download_xpt_file(
     url: str,
     *,
@@ -127,7 +147,9 @@ def download_xpt_file(
         Per-attempt timeout in seconds. When omitted, package options are used.
     retries
         Number of retry attempts after the initial attempt. When omitted,
-        package options are used.
+        package options are used. HTTP 4xx responses other than 408 and 429
+        (for example 404 for a table that was never published) are not
+        retried.
     retry_delay
         Delay in seconds between attempts.
     opener
@@ -163,6 +185,8 @@ def download_xpt_file(
             return destination
         except (OSError, HTTPError, URLError) as exc:
             last_error = exc
+            if not _finish_failed_attempt(exc):
+                break
             if attempt < attempts and resolved_retry_delay > 0:
                 time.sleep(resolved_retry_delay)
 

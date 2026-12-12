@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager
+from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 import pandas as pd
@@ -147,6 +149,41 @@ class DownloadCacheTests(unittest.TestCase):
 
             with self.assertRaises(NHANESDownloadError):
                 download_xpt_file(url, cache_dir=tmp, opener=opener, retries=1)
+
+
+def _http_error(url: str, code: int) -> HTTPError:
+    return HTTPError(url, code, "status", Message(), io.BytesIO(b"body"))
+
+
+class DownloadHttpErrorRetryTests(unittest.TestCase):
+    """HTTP 4xx responses are final; 5xx and connection errors are retried."""
+
+    URL = "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2015/DataFiles/BPXO_I.XPT"
+
+    def test_download_does_not_retry_not_found_and_closes_response(self) -> None:
+        error = _http_error(self.URL, 404)
+        opener = Mock(side_effect=error)
+        with workspace_temp_dir() as tmp:
+            with self.assertRaises(NHANESDownloadError) as caught:
+                download_xpt_file(
+                    self.URL, cache_dir=tmp, opener=opener, retries=2, retry_delay=0
+                )
+
+        self.assertEqual(opener.call_count, 1)
+        self.assertIs(caught.exception.__cause__, error)
+        self.assertTrue(error.fp.closed)
+
+    def test_download_retries_server_errors_and_timeouts(self) -> None:
+        errors = [_http_error(self.URL, 503), _http_error(self.URL, 429)]
+        opener = Mock(side_effect=[*errors, FakeResponse(b"after retry")])
+        with workspace_temp_dir() as tmp:
+            result = download_xpt_file(
+                self.URL, cache_dir=tmp, opener=opener, retries=2, retry_delay=0
+            )
+
+            self.assertEqual(result.read_bytes(), b"after retry")
+        self.assertEqual(opener.call_count, 3)
+        self.assertTrue(all(error.fp.closed for error in errors))
 
 
 class XptParseTests(unittest.TestCase):

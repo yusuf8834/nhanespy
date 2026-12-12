@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import unittest
+import warnings
+from unittest import mock
 
 import pandas as pd
 
+import nhanespy.dataset.cross_cycle as cross_cycle
 from nhanespy.cycles import select_cycles
 from nhanespy.dataset import (
     CrossCycleBuildResult,
+    UnpublishedTableWarning,
     build_cross_cycle_participant_table,
 )
+from nhanespy.download import NHANESDownloadError, PublicTable
 from nhanespy.mapping import (
     MappingKind,
     MappingStatus,
@@ -250,6 +255,189 @@ class CrossCycleParticipantBuilderTests(unittest.TestCase):
         self.assertEqual(result.data.shape[0], 2)
         self.assertEqual(result.data["SEQN"].tolist(), [1.0, 2.0])
         self.assertEqual(result.diagnostics["status"].tolist(), ["loaded", "merged"])
+
+
+def _bp_tables() -> dict[str, pd.DataFrame]:
+    return {
+        "DEMO_I": pd.DataFrame({"SEQN": [1.0, 2.0], "RIDAGEYR": [40, 50]}),
+        "BPX_I": pd.DataFrame({"SEQN": [1.0, 2.0], "BPXSY1": [120.0, 130.0]}),
+        "P_DEMO": pd.DataFrame({"SEQN": [10.0], "RIDAGEYR": [35]}),
+        "P_BPXO": pd.DataFrame({"SEQN": [10.0], "BPXOSY1": [118.0]}),
+    }
+
+
+# What CDC published for these families: no BPXO_I and no P_BPX.
+PUBLISHED_BP_TABLES = ("DEMO_I", "BPX_I", "P_DEMO", "P_BPXO")
+
+
+class UnpublishedTableTests(unittest.TestCase):
+    """Tables CDC never published are expected gaps, not load errors."""
+
+    def _build(self, **kwargs: object) -> CrossCycleBuildResult:
+        options: dict[str, object] = {
+            "cycles": ["2015-2016", "2017-2020"],
+            "source_families": ["DEMO", "BPX", "BPXO"],
+            "table_loader": _bp_tables(),
+            "published_tables": PUBLISHED_BP_TABLES,
+        }
+        options.update(kwargs)
+        return build_cross_cycle_participant_table(**options)  # type: ignore[arg-type]
+
+    def test_unpublished_tables_are_skipped_with_one_warning(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = self._build()
+
+        unpublished = [w for w in caught if w.category is UnpublishedTableWarning]
+        self.assertEqual(len(unpublished), 1)
+        message = str(unpublished[0].message)
+        self.assertIn("BPXO_I (2015-2016)", message)
+        self.assertIn("P_BPX (2017-March 2020 pre-pandemic)", message)
+
+        skipped = result.diagnostics.loc[
+            result.diagnostics["status"].eq("table_unavailable")
+        ]
+        self.assertEqual(sorted(skipped["source_table"]), ["BPXO_I", "P_BPX"])
+        self.assertTrue(skipped["action"].eq("skipped").all())
+        self.assertTrue(skipped["stage"].eq("load").all())
+        self.assertNotIn("load_error", result.diagnostics["status"].tolist())
+        self.assertEqual(result.data.shape[0], 3)
+        self.assertEqual(
+            result.data.groupby("nhanes_cycle_id")[["BPXSY1", "BPXOSY1"]]
+            .count()
+            .to_dict(),
+            {
+                "BPXSY1": {"2015-2016": 2, "prepandemic-2017-2020": 0},
+                "BPXOSY1": {"2015-2016": 0, "prepandemic-2017-2020": 1},
+            },
+        )
+
+    def test_published_table_that_fails_to_load_still_raises(self) -> None:
+        tables = _bp_tables()
+        del tables["BPX_I"]
+
+        with self.assertRaisesRegex(ValueError, "Could not load table BPX_I"):
+            self._build(table_loader=tables)
+
+    def test_family_unpublished_in_every_cycle_raises(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, r"source family BPXX \(tried BPXX_I, P_BPXX\)"
+        ):
+            self._build(source_families=["DEMO", "BPXX"])
+
+    def test_family_unpublished_in_every_cycle_is_recorded_when_ignored(
+        self,
+    ) -> None:
+        with self.assertWarns(UnpublishedTableWarning):
+            result = self._build(source_families=["DEMO", "BPXX"], errors="ignore")
+
+        statuses = result.diagnostics.set_index("source_table")["status"]
+        self.assertEqual(statuses["BPXX_I"], "table_unavailable")
+        self.assertEqual(statuses["P_BPXX"], "table_unavailable")
+
+    def test_unlisted_cycle_is_not_treated_as_unpublished(self) -> None:
+        # The list says nothing about 2017-March 2020, so P_BPX is not
+        # known to be unpublished and its load failure raises as before.
+        with self.assertRaisesRegex(ValueError, "Could not load table P_BPX"):
+            self._build(published_tables=("DEMO_I", "BPX_I"))
+
+    def test_published_tables_none_keeps_plain_load_errors(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Could not load table BPXO_I"):
+            self._build(published_tables=None)
+
+        result = self._build(published_tables=None, errors="ignore")
+        failed = result.diagnostics.loc[result.diagnostics["status"].eq("load_error")]
+        self.assertEqual(sorted(failed["source_table"]), ["BPXO_I", "P_BPX"])
+
+    def test_auto_does_not_fetch_manifest_for_custom_loaders(self) -> None:
+        with mock.patch.object(cross_cycle, "list_public_tables") as fetch:
+            with self.assertRaisesRegex(ValueError, "Could not load table BPXO_I"):
+                self._build(published_tables="auto")
+        fetch.assert_not_called()
+
+    def test_auto_uses_cdc_manifest_with_default_loader(self) -> None:
+        tables = _bp_tables()
+
+        def fake_download(name: str) -> pd.DataFrame:
+            if name not in tables:
+                raise NHANESDownloadError(f"404 for {name}")
+            return tables[name].copy()
+
+        manifest = tuple(PublicTable(name) for name in PUBLISHED_BP_TABLES)
+        with (
+            mock.patch.object(cross_cycle, "load_nhanes_table", fake_download),
+            mock.patch.object(
+                cross_cycle, "list_public_tables", return_value=manifest
+            ) as fetch,
+            self.assertWarns(UnpublishedTableWarning),
+        ):
+            result = self._build(table_loader=None, published_tables="auto")
+
+        fetch.assert_called_once_with(include_restricted=True, include_withdrawn=True)
+        self.assertEqual(
+            sorted(
+                result.diagnostics.loc[
+                    result.diagnostics["status"].eq("table_unavailable"),
+                    "source_table",
+                ]
+            ),
+            ["BPXO_I", "P_BPX"],
+        )
+
+    def test_auto_skips_manifest_when_every_table_loads(self) -> None:
+        tables = _bp_tables()
+        with (
+            mock.patch.object(
+                cross_cycle, "load_nhanes_table", lambda name: tables[name].copy()
+            ),
+            mock.patch.object(cross_cycle, "list_public_tables") as fetch,
+        ):
+            build_cross_cycle_participant_table(
+                cycles=["2015-2016"], source_families=["DEMO", "BPX"]
+            )
+        fetch.assert_not_called()
+
+    def test_manifest_failure_reraises_original_load_error(self) -> None:
+        def fake_download(name: str) -> pd.DataFrame:
+            raise NHANESDownloadError(f"404 for {name}")
+
+        with (
+            mock.patch.object(cross_cycle, "load_nhanes_table", fake_download),
+            mock.patch.object(
+                cross_cycle, "list_public_tables", side_effect=OSError("offline")
+            ),
+        ):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"Could not load table DEMO_I .*404 for DEMO_I .*"
+                r"could not check the CDC public table manifest: offline",
+            ):
+                build_cross_cycle_participant_table(
+                    cycles=["2015-2016"], source_families=["DEMO"]
+                )
+
+    def test_withdrawn_manifest_rows_use_withdrawn_status(self) -> None:
+        manifest = (
+            PublicTable("DEMO_I"),
+            PublicTable("BPX_I", status="withdrawn"),
+        )
+        tables = _bp_tables()
+        del tables["BPX_I"]
+        with self.assertWarns(UnpublishedTableWarning):
+            result = build_cross_cycle_participant_table(
+                cycles=["2015-2016"],
+                source_families=["DEMO", "BPX"],
+                table_loader=tables,
+                published_tables=manifest,
+                errors="ignore",
+            )
+        row = result.diagnostics.set_index("source_table").loc["BPX_I"]
+        self.assertEqual(row["status"], "withdrawn")
+        self.assertEqual(row["action"], "skipped")
+
+    def test_published_tables_rejects_other_strings(self) -> None:
+        with self.assertRaisesRegex(ValueError, "published_tables must be"):
+            self._build(published_tables="BPX_I")
 
 
 if __name__ == "__main__":
