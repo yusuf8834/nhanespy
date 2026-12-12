@@ -66,8 +66,8 @@ The helper raises a `ValueError` when:
   use the 1990 Census base);
 - 2017-2018 is pooled with 2017-March 2020 pre-pandemic (the pre-pandemic
   files already contain the 2017-2018 participants);
-- the frame contains a cycle without CDC weighting guidance: the partial
-  2019-2020 cycle, the package's `2023-2024` cycle, or NNYFS;
+- the frame contains a cycle CDC never released (`2019-2020`, `2023-2024`)
+  or one without CDC weighting guidance for pooling (NNYFS);
 - a row has no cycle id.
 
 It warns when some rows have a missing weight (usually participants not in

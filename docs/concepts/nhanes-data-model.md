@@ -17,6 +17,11 @@ Many public table names use a suffix that encodes the cycle. For example:
 - `BMX_J`
 - `TCHOL_J`
 
+The cycles after 2017-2018 do not follow the two-year pattern. Data collected
+from 2019 to March 2020 were released only together with 2017-2018, as the
+2017-March 2020 pre-pandemic files (`P_DEMO`). The next cycle ran from August
+2021 to August 2023 (`DEMO_L`). CDC released no `_K` or `_M` tables.
+
 ## Components
 
 Common NHANES components include:

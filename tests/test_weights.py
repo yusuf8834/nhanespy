@@ -186,8 +186,8 @@ def test_2017_2018_with_prepandemic_raises() -> None:
 @pytest.mark.parametrize(
     ("cycle", "message"),
     [
-        ("2019-2020", "no survey weights"),
-        ("2023-2024", "no CDC weighting guidance"),
+        ("2019-2020", "2017-March 2020 pre-pandemic"),
+        ("2023-2024", "August 2021-August 2023"),
         ("nnyfs-2012", "National Youth Fitness Survey"),
     ],
 )

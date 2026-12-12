@@ -8,6 +8,17 @@
   heading (for example "Smoking - Cigarette Use (P_SMQ)") into a bogus first
   variable such as `Smoking` or `alpha`; only anchored variable sections count.
 
+### Changed
+
+- Cycle definitions now match what CDC released. The `L` cycle is labelled
+  `August 2021-August 2023` (end year 2023; the years 2021-2023 and the names
+  `"2021-2023"` and `"08/2021-08/2023"` resolve to it); its `cycle_id` stays
+  `"2021-2022"`. The `2019-2020` (`K`) and `2023-2024` (`M`) cycles, which
+  CDC never released, are removed: the years 2019, 2020, and 2024, those
+  labels, and those suffixes now raise a `ValueError` that names the cycle to
+  use instead. `normalize_cycle` and `cycle_for_year` raise `TypeError` for
+  booleans and a clear `ValueError` for non-ASCII digits and fractional years.
+
 ## 0.2.0 (2026-12-12)
 
 Fixes and features from the first round of user-reported issues.

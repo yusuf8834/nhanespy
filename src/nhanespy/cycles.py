@@ -7,6 +7,9 @@ R ``nhanesA`` reference for NHANES-specific edge cases, especially
 
 * odd and even years map to the same two-year continuous NHANES cycle;
 * most continuous tables use a suffix such as ``_J`` for 2017-2018;
+* suffix ``_L`` is CDC's August 2021-August 2023 cycle; R ``nhanesA`` lists
+  ``K`` (2019-2020) and ``M`` (2023-2024) too, but CDC never released public
+  tables for either, so they are rejected with an explanatory error;
 * 1999-2000 public tables commonly have no suffix;
 * pre-pandemic tables use the ``P_`` prefix;
 * NNYFS tables use the ``Y_`` prefix;
@@ -18,11 +21,13 @@ until the cross-cycle builder API is hardened.
 
 from __future__ import annotations
 
+import numbers
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
 CycleKind = Literal["continuous", "prepandemic", "nnyfs"]
@@ -111,9 +116,21 @@ CONTINUOUS_CYCLES: tuple[NHANESCycle, ...] = (
     NHANESCycle("2013-2014", "2013-2014", 2013, 2014, "H"),
     NHANESCycle("2015-2016", "2015-2016", 2015, 2016, "I"),
     NHANESCycle("2017-2018", "2017-2018", 2017, 2018, "J"),
-    NHANESCycle("2019-2020", "2019-2020", 2019, 2020, "K"),
-    NHANESCycle("2021-2022", "2021-2022", 2021, 2022, "L"),
-    NHANESCycle("2023-2024", "2023-2024", 2023, 2024, "M"),
+    # CDC's cycle after 2017-March 2020 ran from August 2021 to August 2023
+    # (DEMO_L: SDDSRVYR 12 "NHANES August 2021-August 2023 public release").
+    # Its cycle_id keeps the old "2021-2022" value so stored ids and pooled
+    # weight lookups keep working; "2021-2023" is accepted as an alias.
+    NHANESCycle(
+        "2021-2022",
+        "August 2021-August 2023",
+        2021,
+        2023,
+        "L",
+        notes=(
+            "CDC's August 2021-August 2023 cycle. The cycle_id '2021-2022' "
+            "predates the correct label and is kept for compatibility."
+        ),
+    ),
 )
 
 PREPANDEMIC_CYCLE = NHANESCycle(
@@ -167,11 +184,40 @@ _PREPANDEMIC_ALIASES = frozenset(
 _DASHES = re.compile("[\u2010-\u2015\u2212]")
 _NNYFS_ALIASES = frozenset({"y", "nnyfs", "nnyfs 2012", "2012 youth"})
 
+# Extra spellings of continuous cycles, keyed by casefolded text. CDC writes
+# the L cycle as "2021-2023" in URLs and data listings and as
+# "08/2021-08/2023" in its site navigation.
+_CONTINUOUS_ALIASES = {"2021-2023": "2021-2022", "08/2021-08/2023": "2021-2022"}
+
+# Cycles that R nhanesA and older NHANESPy versions listed but for which CDC
+# never released public data files. They are rejected with these messages
+# instead of resolving to a cycle whose tables would all be missing.
+_NO_2019_2020 = (
+    "CDC never released 2019-2020 (suffix K) public data as a cycle of its "
+    "own: data collected in 2019-March 2020 were published only in the "
+    "2017-March 2020 pre-pandemic files (P_ tables). Use 'P' "
+    "(cycle id 'prepandemic-2017-2020') or 2017-2018 ('J')"
+)
+_NO_2023_2024 = (
+    "CDC has released no 2023-2024 (suffix M) cycle: data collected through "
+    "August 2023 are in the August 2021-August 2023 cycle (suffix L, cycle id "
+    "'2021-2022', also accepted as '2021-2023')"
+)
+_UNRELEASED_LABELS = {
+    "2019-2020": _NO_2019_2020,
+    "2023-2024": _NO_2023_2024,
+}
+_UNRELEASED_SUFFIXES = {"K": _NO_2019_2020, "M": _NO_2023_2024}
+_UNRELEASED_YEARS = {2019: _NO_2019_2020, 2020: _NO_2019_2020, 2024: _NO_2023_2024}
+
 _CYCLES_BY_SUFFIX = {cycle.suffix: cycle for cycle in KNOWN_CYCLES}
 _CYCLES_BY_LABEL = {
     cycle.label.casefold(): cycle
     for cycle in KNOWN_CYCLES
 } | {cycle.cycle_id.casefold(): cycle for cycle in KNOWN_CYCLES}
+_CYCLES_BY_LABEL |= {
+    alias: _CYCLES_BY_LABEL[cycle_id] for alias, cycle_id in _CONTINUOUS_ALIASES.items()
+}
 _CONTINUOUS_BY_YEAR = {
     str(year): cycle
     for cycle in CONTINUOUS_CYCLES
@@ -207,11 +253,14 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
 
     Accepted spellings:
 
-    * a year, as ``int`` or digit string (``2017``, ``"2018"``): the
-      two-year continuous cycle containing that year (both map to
-      ``"2017-2018"``). A year never selects the pre-pandemic cycle, even
-      though 2017-2020 overlaps it;
-    * a continuous cycle label or ID (``"2017-2018"``);
+    * a year, as ``int`` or ASCII digit string (``2017``, ``"2018"``): the
+      continuous cycle containing that year (both map to ``"2017-2018"``).
+      2021, 2022, and 2023 map to August 2021-August 2023. A year never
+      selects the pre-pandemic cycle, even though 2017-2020 overlaps it;
+    * a continuous cycle label or ID (``"2017-2018"``). The August
+      2021-August 2023 cycle (suffix ``L``) has the ID ``"2021-2022"`` and
+      also accepts ``"2021-2023"``, ``"08/2021-08/2023"``, and its label
+      ``"August 2021-August 2023"``;
     * a one-letter table suffix (``"J"``);
     * pre-pandemic: ``"P"``, ``"prepandemic"``, ``"pre-pandemic"``,
       ``"2017-2020"``, ``"2017-March 2020"``, and its label
@@ -233,11 +282,21 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
 
     Raises
     ------
+    TypeError
+        If the value is a boolean.
     ValueError
-        If the value is empty or does not match a known cycle.
+        If the value is empty or does not match a known cycle. Values naming
+        a cycle CDC never released get a message saying where those data
+        are: 2019, 2020, ``"2019-2020"``, and ``"K"`` (only inside the
+        2017-March 2020 pre-pandemic ``P_`` files), and 2024,
+        ``"2023-2024"``, and ``"M"`` (no such cycle; see August 2021-August
+        2023).
 
     Notes
     -----
+    The 2017-2018 cycle (``"J"``) is a released cycle of its own, although
+    its participants are also part of the 2017-March 2020 pre-pandemic files.
+
     ``"2017-2020"`` resolves to the pre-pandemic cycle, whose ``cycle_id`` is
     ``"prepandemic-2017-2020"``; the strings ``"2017-2020"`` and
     ``"prepandemic-2017-2020"`` are two spellings of one cycle, and the
@@ -247,15 +306,16 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
 
     if isinstance(value, NHANESCycle):
         return value
-    if isinstance(value, int):
-        return cycle_for_year(value)
+    _reject_bool(value, "NHANES cycle")
+    if isinstance(value, numbers.Integral):
+        return cycle_for_year(int(value))
 
     text = str(value).strip()
     if not text:
         raise ValueError("NHANES cycle value is required")
 
     if text.isdigit():
-        return cycle_for_year(int(text))
+        return cycle_for_year(text)
 
     folded = _DASHES.sub("-", text.casefold())
     folded = re.sub(r"\s+", " ", folded)
@@ -265,6 +325,8 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
         return NNYFS_CYCLE
     if folded in _CYCLES_BY_LABEL:
         return _CYCLES_BY_LABEL[folded]
+    if folded in _UNRELEASED_LABELS:
+        raise ValueError(f"{_UNRELEASED_LABELS[folded]}; got {value!r}")
 
     if len(text) == 1 and text.isalpha():
         return cycle_for_suffix(text)
@@ -364,15 +426,46 @@ def _normalize_cycle_collection(
 def cycle_for_year(year: int | str) -> NHANESCycle:
     """Return the continuous NHANES cycle that contains ``year``.
 
-    This mirrors R ``nhanesA`` year normalization: either year in a two-year
-    cycle maps to the same cycle record.
+    Either year in a two-year cycle maps to the same cycle record, as in R
+    ``nhanesA``. Unlike ``nhanesA``, 2021, 2022, and 2023 all map to CDC's
+    August 2021-August 2023 cycle, and 2019, 2020, and 2024 raise because
+    CDC released no continuous cycle for them.
+
+    Parameters
+    ----------
+    year
+        Survey year as an integer, a whole-number float, or a string of
+        ASCII digits.
+
+    Returns
+    -------
+    NHANESCycle
+        Continuous cycle containing ``year``.
+
+    Raises
+    ------
+    TypeError
+        If ``year`` is a boolean.
+    ValueError
+        If ``year`` is not a whole number written with ASCII digits, or no
+        released continuous cycle contains it.
     """
 
-    try:
+    _reject_bool(year, "NHANES survey year")
+    if isinstance(year, numbers.Integral):
         year_int = int(year)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid NHANES survey year: {year!r}") from exc
+    elif isinstance(year, float) and year.is_integer():
+        year_int = int(year)
+    elif isinstance(year, str) and year.strip().isascii() and year.strip().isdigit():
+        year_int = int(year.strip())
+    else:
+        hint = ""
+        if isinstance(year, str) and year.strip().isdigit():
+            hint = "; write the year with ASCII digits 0-9"
+        raise ValueError(f"Invalid NHANES survey year: {year!r}{hint}")
 
+    if year_int in _UNRELEASED_YEARS:
+        raise ValueError(f"{_UNRELEASED_YEARS[year_int]}; got year {year_int}")
     try:
         return _CONTINUOUS_BY_YEAR[str(year_int)]
     except KeyError as exc:
@@ -385,10 +478,18 @@ def cycle_for_suffix(suffix: str) -> NHANESCycle:
     text = str(suffix).strip().upper().removeprefix("_")
     if not text:
         raise ValueError("NHANES table suffix is required")
+    if text in _UNRELEASED_SUFFIXES:
+        raise ValueError(f"{_UNRELEASED_SUFFIXES[text]}; got suffix {text!r}")
     try:
         return _CYCLES_BY_SUFFIX[text]
     except KeyError as exc:
         raise ValueError(f"Unknown NHANES table suffix {text!r}") from exc
+
+
+def _reject_bool(value: object, what: str) -> None:
+    # bool is an int subclass, so True would otherwise mean the year 1.
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{what} must not be a boolean; got {value!r}")
 
 
 def parse_table_name(table_name: str) -> CycleParseResult:

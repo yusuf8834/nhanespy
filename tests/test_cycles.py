@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
 import pandas as pd
 
 from nhanespy.cycles import (
@@ -40,7 +41,7 @@ class CycleMetadataTests(unittest.TestCase):
     def test_years_normalize_to_two_year_cycles(self) -> None:
         self.assertEqual(cycle_for_year(2005).label, "2005-2006")
         self.assertEqual(cycle_for_year(2006).label, "2005-2006")
-        self.assertEqual(cycle_for_year("2024").suffix, "M")
+        self.assertEqual(cycle_for_year("2023").suffix, "L")
 
     def test_invalid_year_raises_clear_error(self) -> None:
         with self.assertRaisesRegex(ValueError, "Data for year 1998"):
@@ -176,8 +177,11 @@ class CycleAliasAuditTests(unittest.TestCase):
                     self.assertIs(normalize_cycle(name), cycle)
 
     def test_years_never_select_special_cycles(self) -> None:
-        for year in (2012, 2017, 2018, 2019, 2020):
+        for year in (2012, 2017, 2018):
             self.assertEqual(normalize_cycle(year).kind, "continuous")
+        for year in (2019, 2020):
+            with self.assertRaisesRegex(ValueError, "pre-pandemic"):
+                normalize_cycle(year)
         self.assertEqual(normalize_cycle(2012).cycle_id, "2011-2012")
 
     def test_2017_2020_is_not_a_two_year_cycle(self) -> None:
@@ -185,7 +189,8 @@ class CycleAliasAuditTests(unittest.TestCase):
         # resolve to either one.
         self.assertEqual(normalize_cycle("2017-2020").kind, "prepandemic")
         self.assertNotEqual(normalize_cycle("2017-2020"), normalize_cycle("2017-2018"))
-        self.assertNotEqual(normalize_cycle("2017-2020"), normalize_cycle("2019-2020"))
+        with self.assertRaisesRegex(ValueError, "never released 2019-2020"):
+            normalize_cycle("2019-2020")
 
     def test_unrecognized_ranges_raise(self) -> None:
         for value in ("2017-2019", "2018-2019", "1999-2001", "2017-18", "2017-2021"):
@@ -200,6 +205,98 @@ class CycleAliasAuditTests(unittest.TestCase):
             normalize_cycle("Z")
         with self.assertRaises(ValueError):
             normalize_cycle(1998)
+
+
+class ReleasedCycleTests(unittest.TestCase):
+    """Verify cycles match what CDC released after 2017-2018."""
+
+    def test_only_released_suffixes_are_known(self) -> None:
+        suffixes = [cycle.suffix for cycle in known_cycles()]
+        self.assertEqual(suffixes, [*"ABCDEFGHIJ", "L", "P", "Y"])
+
+    def test_2019_2020_is_rejected_with_pointer_to_prepandemic(self) -> None:
+        values = (2019, 2020, "2019", "2020", "2019-2020", "2019\u20132020", "K", " k ")
+        for value in values:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "2017-March 2020 pre-pandemic"):
+                    normalize_cycle(value)
+        for call in (
+            lambda: cycle_for_year(2019),
+            lambda: cycle_for_suffix("_K"),
+            lambda: parse_table_name("DEMO_K"),
+            lambda: table_name_for_cycle("DEMO", "K"),
+            lambda: cycle_mask(pd.Series(["2017-2018"]), "2019-2020"),
+        ):
+            with self.assertRaisesRegex(ValueError, "suffix K"):
+                call()
+
+    def test_2023_2024_is_rejected_with_pointer_to_2021_2023(self) -> None:
+        for value in (2024, "2024", "2023-2024", "M", "m"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "August 2021-August 2023"):
+                    normalize_cycle(value)
+        with self.assertRaisesRegex(ValueError, "suffix M"):
+            parse_table_name("DEMO_M.XPT")
+
+    def test_l_cycle_is_august_2021_august_2023_with_stable_id(self) -> None:
+        cycle = cycle_for_suffix("L")
+        self.assertEqual(cycle.cycle_id, "2021-2022")
+        self.assertEqual(cycle.label, "August 2021-August 2023")
+        self.assertEqual((cycle.start_year, cycle.end_year), (2021, 2023))
+        self.assertEqual(cycle.data_path_year, "2021")
+        aliases = (
+            2021, 2022, 2023, "2021-2022", "2021-2023", "2021\u20132023",
+            "08/2021-08/2023", "August 2021-August 2023", "l",
+        )
+        for alias in aliases:
+            with self.subTest(alias=alias):
+                self.assertIs(normalize_cycle(alias), cycle)
+        self.assertEqual(table_name_for_cycle("P_DEMO", "2021-2023"), "DEMO_L")
+        self.assertIs(cycle_for_table("DEMO_L"), cycle)
+        self.assertEqual(
+            table_file_url("DEMO_L"),
+            "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.XPT",
+        )
+
+    def test_l_cycle_selection_accepts_new_and_old_names(self) -> None:
+        ids = pd.Series(["2017-2018", "2021-2022"])
+        labels = pd.Series(["2017-2018", "August 2021-August 2023"])
+        for alias in ("2021-2023", "2021-2022", "L", 2023):
+            with self.subTest(alias=alias):
+                self.assertEqual(cycle_mask(ids, alias).tolist(), [False, True])
+                self.assertEqual(cycle_mask(labels, alias).tolist(), [False, True])
+
+
+class CycleInputValidationTests(unittest.TestCase):
+    """Verify unusual cycle and year inputs fail clearly."""
+
+    def test_booleans_are_rejected(self) -> None:
+        for value in (True, False, np.bool_(True)):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(TypeError, "boolean"):
+                    normalize_cycle(value)
+                with self.assertRaisesRegex(TypeError, "boolean"):
+                    cycle_for_year(value)
+
+    def test_non_ascii_digits_are_rejected(self) -> None:
+        for value in ("\uff12\uff10\uff11\uff18", "\u0662\u0660\u0661\u0668", "\u00b2"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "ASCII digits"):
+                    normalize_cycle(value)
+                with self.assertRaisesRegex(ValueError, "ASCII digits"):
+                    cycle_for_year(value)
+
+    def test_integer_like_years_still_work(self) -> None:
+        self.assertEqual(normalize_cycle(np.int64(2018)).cycle_id, "2017-2018")
+        self.assertEqual(normalize_cycle(" 2018 ").cycle_id, "2017-2018")
+        self.assertEqual(cycle_for_year(2018.0).cycle_id, "2017-2018")
+        self.assertEqual(cycle_for_year(" 2018 ").cycle_id, "2017-2018")
+
+    def test_fractional_years_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Invalid NHANES survey year"):
+            cycle_for_year(2018.5)
+        with self.assertRaisesRegex(ValueError, "Unknown NHANES cycle"):
+            normalize_cycle(2018.5)
 
 
 class CycleSelectionTests(unittest.TestCase):

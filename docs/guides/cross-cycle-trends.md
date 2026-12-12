@@ -156,12 +156,20 @@ what appears in the data:
 | --- | --- | --- |
 | `2017`, `"J"`, `"2017-2018"` | `2017-2018` | `2017-2018` |
 | `"2017-2020"`, `"P"`, `"2017-March 2020"` | `prepandemic-2017-2020` | `2017-March 2020 pre-pandemic` |
+| `2021`-`2023`, `"L"`, `"2021-2023"`, `"2021-2022"` | `2021-2022` | `August 2021-August 2023` |
 | `"Y"`, `"nnyfs"` | `nnyfs-2012` | `NNYFS 2012` |
 
 - `nhanes_cycle_id` is the stable, machine-readable key. Use it for filtering,
   grouping, and joins.
 - `nhanes_cycle_label` is for display (plot titles, tables). Its wording can
   differ from the ID and should not be parsed.
+- The `L` cycle is CDC's August 2021-August 2023 cycle. Its ID stays
+  `2021-2022`, the name earlier NHANESPy versions used, so stored IDs keep
+  working.
+- CDC never released 2019-2020 (`K`) or 2023-2024 (`M`) as cycles. The years
+  2019, 2020, and 2024, the labels `"2019-2020"` and `"2023-2024"`, and the
+  suffixes `"K"` and `"M"` raise a `ValueError` that names the cycle to use
+  instead: the 2019-March 2020 data are only in the pre-pandemic `P_` files.
 
 Do not compare the column to the string you passed in
 (`data["nhanes_cycle_id"] == "2017-2020"` matches nothing), and do not

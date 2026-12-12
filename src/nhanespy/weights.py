@@ -54,15 +54,9 @@ _CYCLE_YEARS: dict[str, float] = {
     "2021-2022": 2.0,
 }
 
+# 2019-2020 and 2023-2024 are not listed: normalize_cycle rejects them because
+# CDC released no data files for them, and that error is passed on.
 _UNSUPPORTED_REASONS: dict[str, str] = {
-    "2019-2020": (
-        "the 2019-March 2020 data are not nationally representative and CDC "
-        "provides no survey weights for them alone; use the 2017-March 2020 "
-        "pre-pandemic files ('prepandemic-2017-2020') instead"
-    ),
-    "2023-2024": (
-        "NHANESPy has no CDC weighting guidance for this cycle"
-    ),
     "nnyfs-2012": (
         "the NHANES National Youth Fitness Survey is a separate survey with "
         "its own weights and cannot be pooled with NHANES cycles"
@@ -143,11 +137,12 @@ def add_pooled_weight(
     ------
     ValueError
         If ``kind`` is invalid; ``cycle_column`` is absent or has missing
-        values; a cycle is unknown or not supported (2019-2020, 2023-2024,
-        NNYFS); 2017-2018 is pooled with 2017-March 2020 pre-pandemic;
-        1999-2000 is pooled with later cycles without 2001-2002; a needed
-        weight column is absent, non-numeric, negative, or entirely missing
-        for a cycle; or ``name`` would overwrite a source weight column.
+        values; a cycle is unknown, never released by CDC (2019-2020,
+        2023-2024), or not supported (NNYFS); 2017-2018 is pooled with
+        2017-March 2020 pre-pandemic; 1999-2000 is pooled with later cycles
+        without 2001-2002; a needed weight column is absent, non-numeric,
+        negative, or entirely missing for a cycle; or ``name`` would
+        overwrite a source weight column.
 
     Warns
     -----
@@ -188,7 +183,8 @@ def add_pooled_weight(
       cycles without 2001-2002, so that is rejected.
     * The pre-pandemic files contain the full 2017-2018 sample plus the
       2019-March 2020 data, so 2017-2018 and 2017-March 2020 cannot be pooled.
-      The partial 2019-2020 cycle has no weights of its own.
+      CDC released no separate 2019-2020 cycle, so it has no weights of its
+      own.
     * CDC generally does not recommend pooling August 2021-August 2023 with
       earlier cycles because of the 1.5-year gap; it is allowed with a
       warning and treated as a 2-year cycle.
@@ -326,7 +322,9 @@ def _cycle_masks(raw_cycles: pd.Series) -> dict[str, pd.Series]:
         try:
             cycle = normalize_cycle(str(raw))
         except ValueError as exc:
-            raise ValueError(f"Unknown NHANES cycle {raw!r} in the frame") from exc
+            raise ValueError(
+                f"Unknown NHANES cycle {raw!r} in the frame: {exc}"
+            ) from exc
         mask = raw_cycles == raw
         if cycle.cycle_id in masks:
             masks[cycle.cycle_id] = masks[cycle.cycle_id] | mask
