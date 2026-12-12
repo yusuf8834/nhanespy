@@ -81,12 +81,22 @@ class CachedHtmlRecord(Protocol):
     cache_path: Path
 
 
+_VARIABLE_NAME_FIELD = "Variable Name"
+
+
 @dataclass(slots=True)
 class _VariableBuilder:
     name: str
     description: str
+    anchor: str | None = None
     fields: dict[str, str] = field(default_factory=dict)
     tables: list[list[dict[str, str]]] = field(default_factory=list)
+
+    @property
+    def is_marked_variable(self) -> bool:
+        """Whether the section carries CDC variable-section markup."""
+
+        return self.anchor is not None or _VARIABLE_NAME_FIELD in self.fields
 
 
 class _CodebookHtmlParser(HTMLParser):
@@ -98,6 +108,7 @@ class _CodebookHtmlParser(HTMLParser):
         self._tag_stack: list[str] = []
         self._capture_heading: str | None = None
         self._heading_parts: list[str] = []
+        self._heading_anchor: str | None = None
         self._capture_dt = False
         self._capture_dd = False
         self._current_dt: str | None = None
@@ -114,6 +125,11 @@ class _CodebookHtmlParser(HTMLParser):
         if tag in {"title", "h1", "h3"}:
             self._capture_heading = tag
             self._heading_parts = []
+            self._heading_anchor = _attr(attrs, "id") if tag == "h3" else None
+        elif tag == "a" and self._capture_heading == "h3":
+            # Older CDC pages mark variable sections as <h3><a name="VAR">.
+            if self._heading_anchor is None:
+                self._heading_anchor = _attr(attrs, "name") or _attr(attrs, "id")
         elif tag == "dt" and self._current_variable is not None:
             self._capture_dt = True
             self._text_parts = []
@@ -187,16 +203,42 @@ class _CodebookHtmlParser(HTMLParser):
             self.h1 = text or self.h1
         elif tag == "h3":
             parsed = _split_variable_heading(text)
+            if parsed is None and self._heading_anchor is not None:
+                parsed = (self._heading_anchor, text)
             if parsed is not None:
-                variable = _VariableBuilder(*parsed)
+                variable = _VariableBuilder(*parsed, anchor=self._heading_anchor)
                 self.variables.append(variable)
                 self._current_variable = variable
+            else:
+                self._current_variable = None
         self._capture_heading = None
         self._heading_parts = []
+        self._heading_anchor = None
+
+    def variable_sections(self) -> list[_VariableBuilder]:
+        """Return the ``<h3>`` sections that describe variables.
+
+        CDC codebook pages mark each variable section with an anchor on its
+        heading (``<h3 id="VAR">`` or ``<h3><a name="VAR">``) and list a
+        "Variable Name" entry under it. Other ``<h3>`` headings, such as the
+        page title "Smoking - Cigarette Use (P_SMQ)", have neither. When no
+        heading on the page carries that markup (minimal hand-written HTML),
+        every "NAME - description" heading is kept, as before.
+        """
+
+        marked = [item for item in self.variables if item.is_marked_variable]
+        return marked if marked else list(self.variables)
 
 
 def _clean_text(value: str) -> str:
     return " ".join(value.split()).strip()
+
+
+def _attr(attrs: list[tuple[str, str | None]], name: str) -> str | None:
+    for key, value in attrs:
+        if key == name and value and value.strip():
+            return value.strip()
+    return None
 
 
 def _split_variable_heading(text: str) -> tuple[str, str] | None:
@@ -266,8 +308,15 @@ def parse_codebook_html(
     Notes
     -----
     This parser targets CDC-style NHANES codebook pages and is currently used
-    for fixture-backed generated metadata. It does not fetch documents itself;
-    use :func:`nhanespy.download.cache_table_document` first when working with
+    for fixture-backed generated metadata. A ``<h3>`` heading is a variable
+    section when it is anchored (``<h3 id="VAR">`` or ``<h3><a name="VAR">``)
+    or its section has a "Variable Name" entry; other headings, such as the
+    page title "Smoking - Cigarette Use (P_SMQ)", are skipped. HTML in which no
+    heading carries such markup falls back to treating every
+    ``"NAME - description"`` heading as a variable.
+
+    The parser does not fetch documents itself; use
+    :func:`nhanespy.download.cache_table_document` first when working with
     live CDC pages.
 
     Examples
@@ -292,7 +341,7 @@ def parse_codebook_html(
                 _rows_from_table(variable.tables[0]) if variable.tables else ()
             ),
         )
-        for variable in parser.variables
+        for variable in parser.variable_sections()
     )
     description = parser.h1 or parser.title or table_name
     return ParsedCodebookTable(

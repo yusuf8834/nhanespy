@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `codebook()` and `parse_codebook_html` no longer turn a CDC page's title
+  heading (for example "Smoking - Cigarette Use (P_SMQ)") into a bogus first
+  variable such as `Smoking` or `alpha`; only anchored variable sections count.
+
 ## 0.2.0 (2026-12-12)
 
 Fixes and features from the first round of user-reported issues.

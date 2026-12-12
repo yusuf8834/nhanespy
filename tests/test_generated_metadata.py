@@ -138,6 +138,76 @@ class CodebookParserTests(unittest.TestCase):
             ),
         )
 
+    def test_page_title_heading_with_dash_is_not_a_variable(self) -> None:
+        # Real CDC page header: <h3>Smoking - Cigarette Use (P_SMQ)</h3>.
+        table = parse_codebook_html(
+            (DOC_FIXTURES / "P_SMQ.htm").read_text(encoding="utf-8"),
+            table_name="P_SMQ",
+        )
+
+        self.assertEqual(
+            [variable.name for variable in table.variables], ["SEQN", "SMQ020"]
+        )
+        self.assertEqual(
+            table.variables[1].description, "Smoked at least 100 cigarettes in life"
+        )
+
+    def test_documentation_table_does_not_become_variable_code_rows(self) -> None:
+        # AGP_L's title heading is lowercase ("alpha-1-Acid Glycoprotein") and
+        # its documentation section holds an LLOD table before the codebook.
+        table = parse_codebook_html(
+            (DOC_FIXTURES / "AGP_L.htm").read_text(encoding="utf-8"),
+            table_name="AGP_L",
+        )
+
+        self.assertEqual(
+            [variable.name for variable in table.variables],
+            ["SEQN", "WTPH2YR", "LBXAGP"],
+        )
+        agp = table.variables[2]
+        self.assertEqual(agp.sas_label, "alpha-1-acid glycoprotein (g/L)")
+        self.assertEqual(
+            [row["Value Description"] for row in agp.code_rows],
+            ["Range of Values", "Missing"],
+        )
+
+    def test_variable_name_entry_marks_unanchored_section(self) -> None:
+        html = """
+        <h3>Smoking - Cigarette Use (P_SMQ)</h3>
+        <dl><dt>Data File:</dt><dd>P_SMQ.xpt</dd></dl>
+        <h3>SEQN - Respondent sequence number</h3>
+        <dl><dt>Variable Name: </dt><dd>SEQN</dd></dl>
+        <h3><a name="SMQ020">SMQ020 - Smoked at least 100 cigarettes in life</a></h3>
+        """
+
+        table = parse_codebook_html(html, table_name="P_SMQ")
+
+        self.assertEqual(
+            [variable.name for variable in table.variables], ["SEQN", "SMQ020"]
+        )
+
+    def test_unmarked_headings_keep_legacy_dash_rule(self) -> None:
+        # Minimal HTML with no CDC variable markup on any heading.
+        html = "<h1>Demo</h1><h3>SEQN - Respondent</h3><h3>RIAGENDR - Gender</h3>"
+
+        table = parse_codebook_html(html, table_name="DEMO_J")
+
+        self.assertEqual(
+            [variable.name for variable in table.variables], ["SEQN", "RIAGENDR"]
+        )
+
+    def test_non_variable_heading_ends_previous_variable_section(self) -> None:
+        html = """
+        <h3 id="SEQN">SEQN - Respondent sequence number</h3>
+        <dl><dt>SAS Label:</dt><dd>Respondent sequence number</dd></dl>
+        <h3>Appendix</h3>
+        <dl><dt>SAS Label:</dt><dd>Not a variable</dd></dl>
+        """
+
+        table = parse_codebook_html(html, table_name="DEMO_J")
+
+        self.assertEqual(table.variables[0].sas_label, "Respondent sequence number")
+
     def test_parse_cached_codebook_reads_cached_html_record(self) -> None:
         cache_path = DOC_FIXTURES / "BMX_J.htm"
         record = CachedHtmlDocument(
@@ -183,6 +253,19 @@ class HighLevelCodebookApiTests(unittest.TestCase):
             table.source_url,
             "https://fixture.example/Nchs/Data/Nhanes/Public/2017/DataFiles/DEMO_J.htm",
         )
+
+    def test_codebook_skips_page_title_heading(self) -> None:
+        with workspace_temp_dir() as tmp:
+            kwargs = {
+                "cache_dir": tmp,
+                "source_base_url": "https://fixture.example",
+                "opener": self._opener_for_docs(),
+            }
+            table = codebook("P_SMQ", **kwargs)
+            with self.assertRaises(ValueError):
+                codebook("P_SMQ", variable="Smoking", **kwargs)
+
+        self.assertEqual(table.variables[0].name, "SEQN")
 
     def test_codebook_can_select_one_variable(self) -> None:
         with workspace_temp_dir() as tmp:
