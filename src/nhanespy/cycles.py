@@ -19,8 +19,11 @@ until the cross-cycle builder API is hardened.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
+
+import pandas as pd
 
 CycleKind = Literal["continuous", "prepandemic", "nnyfs"]
 
@@ -149,6 +152,21 @@ ANOMALY_TABLE_YEARS: dict[str, str] = {
     "SSNH4THY": "2001",
 }
 
+# Extra spellings of the pre-pandemic cycle. "2017-2020" is accepted because the
+# pre-pandemic file is the only collection that spans 2017 through early 2020;
+# it does not match any two-year cycle label.
+_PREPANDEMIC_ALIASES = frozenset(
+    {
+        "p",
+        "prepandemic",
+        "pre-pandemic",
+        "2017-2020",
+        "2017-march 2020",
+    }
+)
+_DASHES = re.compile("[\u2010-\u2015\u2212]")
+_NNYFS_ALIASES = frozenset({"y", "nnyfs", "nnyfs 2012", "2012 youth"})
+
 _CYCLES_BY_SUFFIX = {cycle.suffix: cycle for cycle in KNOWN_CYCLES}
 _CYCLES_BY_LABEL = {
     cycle.label.casefold(): cycle
@@ -182,11 +200,31 @@ def known_cycles(*, include_special: bool = True) -> tuple[NHANESCycle, ...]:
 def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
     """Normalize a cycle-like value to an :class:`NHANESCycle`.
 
+    Matching is case-insensitive, ignores surrounding whitespace, and treats
+    en/em dashes as hyphens. Every accepted spelling resolves to one canonical
+    record, so ``cycle.cycle_id`` is the only name that needs to be compared
+    when selecting rows (see :func:`cycle_mask`).
+
+    Accepted spellings:
+
+    * a year, as ``int`` or digit string (``2017``, ``"2018"``): the
+      two-year continuous cycle containing that year (both map to
+      ``"2017-2018"``). A year never selects the pre-pandemic cycle, even
+      though 2017-2020 overlaps it;
+    * a continuous cycle label or ID (``"2017-2018"``);
+    * a one-letter table suffix (``"J"``);
+    * pre-pandemic: ``"P"``, ``"prepandemic"``, ``"pre-pandemic"``,
+      ``"2017-2020"``, ``"2017-March 2020"``, and its label
+      ``"2017-March 2020 pre-pandemic"`` / ID ``"prepandemic-2017-2020"``;
+    * NNYFS: ``"Y"``, ``"nnyfs"``, ``"nnyfs 2012"``, ``"2012 youth"``, and
+      its ID ``"nnyfs-2012"``. The bare year ``2012`` is *not* NNYFS; it maps
+      to ``"2011-2012"``.
+
     Parameters
     ----------
     value
         Cycle record, year, suffix, cycle label, or supported special value
-        such as ``"P"``, ``"prepandemic"``, ``"Y"``, or ``"Nnyfs"``.
+        as listed above.
 
     Returns
     -------
@@ -197,6 +235,14 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
     ------
     ValueError
         If the value is empty or does not match a known cycle.
+
+    Notes
+    -----
+    ``"2017-2020"`` resolves to the pre-pandemic cycle, whose ``cycle_id`` is
+    ``"prepandemic-2017-2020"``; the strings ``"2017-2020"`` and
+    ``"prepandemic-2017-2020"`` are two spellings of one cycle, and the
+    ``label`` column holds a third. Compare against ``cycle_id`` or use
+    :func:`cycle_mask` rather than comparing to the string you passed in.
     """
 
     if isinstance(value, NHANESCycle):
@@ -211,10 +257,11 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
     if text.isdigit():
         return cycle_for_year(int(text))
 
-    folded = text.casefold()
-    if folded in {"p", "prepandemic", "pre-pandemic", "2017-2020"}:
+    folded = _DASHES.sub("-", text.casefold())
+    folded = re.sub(r"\s+", " ", folded)
+    if folded in _PREPANDEMIC_ALIASES:
         return PREPANDEMIC_CYCLE
-    if folded in {"y", "nnyfs", "nnyfs 2012", "2012 youth"}:
+    if folded in _NNYFS_ALIASES:
         return NNYFS_CYCLE
     if folded in _CYCLES_BY_LABEL:
         return _CYCLES_BY_LABEL[folded]
@@ -223,6 +270,95 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
         return cycle_for_suffix(text)
 
     raise ValueError(f"Unknown NHANES cycle: {value!r}")
+
+
+def cycle_mask(
+    values: pd.Series,
+    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+) -> pd.Series:
+    """Return a boolean mask of rows whose cycle is one of ``cycles``.
+
+    Each entry in ``cycles`` may be any spelling accepted by
+    :func:`normalize_cycle`; it is converted to the canonical record before
+    comparing, so ``"2017-2020"``, ``"P"``, and ``"prepandemic-2017-2020"``
+    all select the same rows. An unrecognized name raises instead of silently
+    matching nothing.
+
+    Parameters
+    ----------
+    values
+        Series holding canonical cycle names, normally the
+        ``nhanes_cycle_id`` column of
+        :func:`nhanespy.dataset.build_cross_cycle_participant_table` output.
+        The ``nhanes_cycle_label`` column also works.
+    cycles
+        One cycle-like value or an iterable of them.
+
+    Returns
+    -------
+    pandas.Series
+        Boolean series aligned to ``values``.
+
+    Raises
+    ------
+    ValueError
+        If any entry in ``cycles`` is not a known cycle.
+
+    Examples
+    --------
+    >>> ids = pd.Series(["2017-2018", "prepandemic-2017-2020"])
+    >>> cycle_mask(ids, "2017-2020").tolist()
+    [False, True]
+    """
+
+    wanted = _normalize_cycle_collection(cycles)
+    names = {cycle.cycle_id for cycle in wanted} | {cycle.label for cycle in wanted}
+    return values.isin(names)
+
+
+def select_cycles(
+    data: pd.DataFrame,
+    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+    *,
+    cycle_id_column: str = "nhanes_cycle_id",
+) -> pd.DataFrame:
+    """Return the rows of ``data`` that belong to ``cycles``.
+
+    Parameters
+    ----------
+    data
+        Table with a cycle ID column, such as the ``data`` frame returned by
+        :func:`nhanespy.dataset.build_cross_cycle_participant_table`.
+    cycles
+        One cycle-like value or an iterable of them; see :func:`cycle_mask`.
+    cycle_id_column
+        Name of the cycle ID column. Pass the same name used for the builder's
+        ``cycle_id_column`` if it was changed.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Filtered rows, keeping the original index.
+
+    Raises
+    ------
+    KeyError
+        If ``cycle_id_column`` is not a column of ``data``.
+    ValueError
+        If any entry in ``cycles`` is not a known cycle.
+    """
+
+    if cycle_id_column not in data.columns:
+        raise KeyError(f"Column {cycle_id_column!r} not found in data")
+    return data[cycle_mask(data[cycle_id_column], cycles)]
+
+
+def _normalize_cycle_collection(
+    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+) -> tuple[NHANESCycle, ...]:
+    if isinstance(cycles, (str, int, NHANESCycle)):
+        cycles = [cycles]
+    return tuple(normalize_cycle(cycle) for cycle in cycles)
 
 
 def cycle_for_year(year: int | str) -> NHANESCycle:
@@ -405,9 +541,11 @@ __all__ = [
     "cycle_for_suffix",
     "cycle_for_table",
     "cycle_for_year",
+    "cycle_mask",
     "known_cycles",
     "normalize_cycle",
     "parse_table_name",
+    "select_cycles",
     "table_name_for_cycle",
     "table_source_family",
 ]

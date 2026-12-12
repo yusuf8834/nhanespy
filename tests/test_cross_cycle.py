@@ -6,6 +6,7 @@ import unittest
 
 import pandas as pd
 
+from nhanespy.cycles import select_cycles
 from nhanespy.dataset import (
     CrossCycleBuildResult,
     build_cross_cycle_participant_table,
@@ -55,6 +56,35 @@ class CrossCycleParticipantBuilderTests(unittest.TestCase):
         self.assertEqual(result.mappings.shape[0], 4)
         self.assertIn("loaded", result.diagnostics["status"].tolist())
         self.assertIn("merged", result.diagnostics["status"].tolist())
+
+    def test_prepandemic_alias_is_selectable_with_cycle_helpers(self) -> None:
+        tables = {
+            "P_DEMO": pd.DataFrame({"SEQN": [1.0, 2.0], "RIDAGEYR": [40, 50]}),
+            "DEMO_J": pd.DataFrame({"SEQN": [3.0], "RIDAGEYR": [30]}),
+        }
+
+        result = build_cross_cycle_participant_table(
+            cycles=["2017-2020", "2017-2018"],
+            source_families=["DEMO"],
+            table_loader=tables,
+        )
+
+        # Canonical values are unchanged: the alias passed in is not echoed.
+        self.assertEqual(
+            sorted(result.data["nhanes_cycle_id"].unique()),
+            ["2017-2018", "prepandemic-2017-2020"],
+        )
+        self.assertEqual(
+            (result.data["nhanes_cycle_id"] == "2017-2020").sum(), 0
+        )
+        self.assertEqual(
+            sorted(result.data["nhanes_cycle_label"].unique()),
+            ["2017-2018", "2017-March 2020 pre-pandemic"],
+        )
+        for alias in ("2017-2020", "P", "prepandemic-2017-2020"):
+            selected = select_cycles(result.data, alias)
+            self.assertEqual(selected["SEQN"].tolist(), [1.0, 2.0])
+        self.assertEqual(select_cycles(result.data, 2017)["SEQN"].tolist(), [3.0])
 
     def test_build_cross_cycle_participant_table_accepts_variable_mappings(
         self,

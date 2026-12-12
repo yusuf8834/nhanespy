@@ -144,7 +144,9 @@ def build_cross_cycle_participant_table(
         source tables while the original mapping audit remains in the result.
     cycles
         Cycle-like values used with ``source_families`` when ``mappings`` is
-        omitted.
+        omitted. Any spelling accepted by
+        :func:`nhanespy.cycles.normalize_cycle` works, but the output columns
+        always hold the canonical names, not the spelling passed in.
     source_families
         Cycle-neutral table families, such as ``["DEMO", "BMX"]``, used with
         ``cycles`` to create direct table mappings.
@@ -159,7 +161,15 @@ def build_cross_cycle_participant_table(
     cycle_id_column, cycle_label_column, cycle_start_year_column,
     cycle_end_year_column
         Stable cycle metadata columns added to each per-cycle participant
-        table before concatenation.
+        table before concatenation. ``cycle_id_column`` holds the canonical
+        machine-readable ID (``"2017-2018"``, ``"prepandemic-2017-2020"``);
+        ``cycle_label_column`` holds a human-readable label for display
+        (``"2017-2018"``, ``"2017-March 2020 pre-pandemic"``). For continuous
+        cycles the two are equal; for the pre-pandemic and NNYFS collections
+        they differ. Neither is necessarily the string passed in ``cycles``
+        (``"2017-2020"`` and ``"P"`` both yield ``"prepandemic-2017-2020"``).
+        To select rows, use :func:`nhanespy.cycles.cycle_mask` or
+        :func:`nhanespy.cycles.select_cycles`, which accept any alias.
     errors
         ``"raise"`` raises on load failures or unsafe participant keys.
         ``"ignore"`` records diagnostics and skips failing source tables.
