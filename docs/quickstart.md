@@ -52,8 +52,21 @@ cleaned = nh.clean(df)
 labeled = nh.decode_labels(df)
 ```
 
-These helpers depend on available metadata. They are not yet full NHANES-wide
-translation tools.
+These helpers depend on the built-in metadata catalog, which is a small
+prototype (`SEQN`, `RIDAGEYR`, `RIAGENDR`, `BMXBMI`, `LBXTC`). `clean()` leaves
+other columns unchanged and warns about them.
+
+To turn refused, don't-know, and similar answers into missing values for any
+public table, use the table's CDC codebook:
+
+```python
+mcq = nh.table("P_MCQ")
+mcq_clean, report = nh.apply_special_codes(mcq, table_name="P_MCQ", return_report=True)
+```
+
+The codes come from each variable's codebook (7/9, 77/99, 7777/9999, ...), so
+real categories such as `RIDRETH3 == 7` are kept. See
+[Raw vs Cleaned Data](concepts/raw-vs-cleaned.md#refused-and-dont-know-codes).
 
 ## Important Caveat
 

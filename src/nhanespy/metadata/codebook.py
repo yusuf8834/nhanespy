@@ -14,13 +14,42 @@ import pandas as pd
 from .catalog import MetadataCatalog
 from .serialization import catalog_from_json
 
+# Codebook value descriptions that mark a non-response code. Keys are in the
+# normalized form produced by ``_normalize_description`` (casefolded, curly
+# apostrophes straightened, whitespace collapsed, trailing punctuation removed).
+# These codes are treated as missing for every variable.
 MISSING_ACTION_LABELS = {
     "don't know": "missing",
+    "don't know/not sure": "missing",
     "dont know": "missing",
     "missing": "missing",
     "refuse": "missing",
     "refused": "missing",
+    "sp refused": "missing",
 }
+
+# Descriptions meaning "no value could be measured or derived". They are only
+# treated as missing for numeric variables (codebooks with a "Range of Values"
+# row), where a code such as 888 would otherwise be read as a measurement. In
+# coded variables, such as exam comment or tooth-status codes, they are real
+# categories and are kept. This mirrors R ``nhanesA``, which only cleanses
+# special codes in variables with a "Range of Values" row.
+NOT_ASCERTAINED_LABELS = frozenset(
+    {
+        "calculation cannot be determined",
+        "can not assess",
+        "can not be assessed",
+        "cannot assess",
+        "cannot be assessed",
+        "could not assess",
+        "could not determine",
+        "could not interpret",
+        "could not obtain",
+        "unable to determine",
+    }
+)
+
+RANGE_OF_VALUES_LABEL = "range of values"
 
 
 @dataclass(frozen=True, slots=True)
@@ -555,23 +584,60 @@ def _coerce_code(value: str) -> object:
     return numeric
 
 
-def _is_missing_description(description: str) -> str | None:
-    normalized = description.strip().casefold()
-    return MISSING_ACTION_LABELS.get(normalized)
+def _normalize_description(description: str) -> str:
+    text = (
+        description.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u02bc", "'")
+        .replace("`", "'")
+    )
+    text = " ".join(text.split()).casefold()
+    text = text.replace(" / ", "/").replace("/ ", "/").replace(" /", "/")
+    return text.strip(" .?!:;,")
+
+
+def _has_range_of_values(rows: tuple[dict[str, str], ...]) -> bool:
+    return any(
+        _normalize_description(_code_row_description(row) or "")
+        == RANGE_OF_VALUES_LABEL
+        for row in rows
+    )
+
+
+def _special_code_action(description: str, *, numeric: bool = False) -> str | None:
+    """Return the cleaning action implied by a codebook value description.
+
+    ``numeric`` is ``True`` for variables whose codebook has a
+    "Range of Values" row. Non-response descriptions ("Refused",
+    "Don't know", ...) always map to ``"missing"``; not-ascertained
+    descriptions ("Could not obtain", "Cannot be assessed", ...) only do so for
+    numeric variables. Everything else, including top codes such as
+    "80 years or older" and legitimate answers such as "Since birth", maps to
+    ``None``.
+    """
+
+    normalized = _normalize_description(description)
+    action = MISSING_ACTION_LABELS.get(normalized)
+    if action is not None:
+        return action
+    if numeric and normalized in NOT_ASCERTAINED_LABELS:
+        return "missing"
+    return None
 
 
 def _value_labels(
     rows: tuple[dict[str, str], ...],
 ) -> tuple[dict[str, object], ...]:
+    numeric = _has_range_of_values(rows)
     labels: list[dict[str, object]] = []
     for row in rows:
         value = _code_row_value(row)
         description = _code_row_description(row)
         if not value or not description:
             continue
-        if description in {"Range of Values", "Missing"}:
+        if _normalize_description(description) == RANGE_OF_VALUES_LABEL:
             continue
-        if _is_missing_description(description):
+        if _special_code_action(description, numeric=numeric):
             continue
         labels.append({"code": _coerce_code(value), "label": description})
     return tuple(labels)
@@ -580,13 +646,14 @@ def _value_labels(
 def _missing_codes(
     rows: tuple[dict[str, str], ...],
 ) -> tuple[dict[str, object], ...]:
+    numeric = _has_range_of_values(rows)
     missing: list[dict[str, object]] = []
     for row in rows:
         value = _code_row_value(row)
         description = _code_row_description(row)
         if not value or not description:
             continue
-        action = _is_missing_description(description)
+        action = _special_code_action(description, numeric=numeric)
         if action is None:
             continue
         missing.append(
