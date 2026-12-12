@@ -77,7 +77,43 @@ Which codebook descriptions count as missing:
 Use `nh.translation_lookup(nh.codebook("P_MCQ"))` to see how every code is
 classified. A codebook describes one table, so for a frame built from several
 tables, call `apply_special_codes` once per table with `variables=` limited to
-that table's columns.
+that table's columns, or use the cross-cycle helper below.
+
+### Frames built across cycles
+
+In a frame from `build_cross_cycle_participant_table`, one column comes from
+a different table in each cycle (`MCQ206` from `MCQ_H` in 2013-2014 and
+`MCQ_I` in 2015-2016), and the codes can change between them: `MCQ206` uses
+777/999 for refused/don't know in `MCQ_H` and 77777/99999 in `MCQ_I`. One
+codebook applied to every row would miss half of them.
+
+`apply_special_codes_by_source` uses the build's `sources` table, which
+records the columns each table contributed in each cycle. For every cycle and
+table it fetches that table's codebook once and cleans only that cycle's rows
+and only that table's columns:
+
+```python
+from nhanespy.cleaning import apply_special_codes_by_source
+
+cleaned, report = apply_special_codes_by_source(result, return_report=True)
+report.groupby(["cycle_id", "table"])["converted_count"].sum()
+```
+
+- Values stay numeric. The participant key and the cycle columns are never
+  changed, and real categories such as `RIDRETH3 == 7` stay.
+- When two tables of one cycle share a variable, the merge stores it as
+  `NAME_x` and `NAME_y`. `sources["source_columns"]` records the name each
+  data column has in its table, and each copy is cleaned with its own
+  table's codebook. The report shows
+  `variable` (the data column) and `source_variable` (the name in the table).
+- If a codebook cannot be fetched or parsed, the call raises by default.
+  `errors="warn"` leaves that table's columns unchanged in that cycle, emits a
+  warning that names the table, and adds an `action == "skipped"` row to the
+  report.
+- Columns missing from their table's codebook are left unchanged and listed
+  in one warning (`unknown="ignore"` silences it, `unknown="raise"` raises).
+- Pass `codebooks={"MCQ_H": parsed, ...}` to use parsed codebooks instead of
+  fetching them, for example offline.
 
 `nh.clean()` only knows the variables in the built-in prototype catalog and
 warns about other columns. `nh.translate(..., cleanse_numeric=True)` also uses

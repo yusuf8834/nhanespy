@@ -17,7 +17,8 @@ cycles. It returns a `CrossCycleBuildResult` with:
 - `diagnostics`: one row per table and stage (`load`, `merge`) with a
   `status` such as `loaded`, `merged`, `load_error`, `key_error`, or
   `table_unavailable`, and an `action` such as `loaded` or `skipped`
-- `sources`: provenance for every table that was loaded
+- `sources`: provenance for every table that was loaded, including the
+  `columns` of `data` it contributed
 - `mappings`: the table mappings the build used
 
 ### Example: blood pressure across a device change
@@ -64,6 +65,42 @@ oscillometric readings are used by default (`prefer="auscultatory"` switches
 this). The two devices do not measure identically and no correction is
 applied; see the function docstring for the NCHS comparison study.
 
+### Refused and don't-know codes
+
+Questionnaire columns hold refused and don't-know answers as numbers that
+differ by variable, and sometimes by cycle (`MCQ206` uses 777/999 in
+2013-2014 and 77777/99999 in 2015-2016). `apply_special_codes_by_source`
+cleans the whole result in one call: it applies each source table's CDC
+codebook only to that table's columns in that table's cycle, using the
+`columns` that `result.sources` records for every table. Tables skipped as
+never published have no `sources` row and need no codebook. See
+[Raw vs Cleaned Data](../concepts/raw-vs-cleaned.md) for which codes count as
+missing and how failures are handled.
+
+```python
+import pandas as pd
+
+from nhanespy.cleaning import apply_special_codes_by_source
+
+result = build_cross_cycle_participant_table(
+    cycles=["2011-2012", "2013-2014", "2015-2016", "2017-2020"],
+    source_families=["DEMO", "MCQ", "PAQ", "BPQ", "RHQ", "SMQ", "DIQ"],
+)
+data, report = apply_special_codes_by_source(result, return_report=True)
+
+pd.DataFrame({
+    "before": result.data["MCQ300C"].value_counts(dropna=False),
+    "after": data["MCQ300C"].value_counts(dropna=False),
+}).fillna(0).astype(int)
+#          before  after
+# MCQ300C
+# 1.0       11333  11333
+# 2.0       14483  14483
+# 7.0           5      0
+# 9.0         458      0
+# NaN       19183  19646
+```
+
 ### Tables that were never published
 
 Not every family exists in every cycle. When a table fails to load, the
@@ -90,13 +127,13 @@ The `published_tables` argument controls the check:
   list with any loader, without network access.
 - `None`: no check; every load failure is handled by `errors`.
 
-## Planned Package Direction
+## Planned
 
-Phase 2.7 introduces the package direction for:
+Cycle helpers (`nhanespy.cycles`), the builder above, harmonized derived
+features (`nhanespy.features`, such as `add_blood_pressure_averages`), and
+pooled survey weights (`nhanespy.add_pooled_weight`) are available now. Not
+yet implemented:
 
-- reusable cycle helpers
-- safe multi-cycle builders
-- harmonized derived features
 - repeated cross-sectional trend exports
 - experimental pseudo-longitudinal cohort builders
 

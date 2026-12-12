@@ -257,6 +257,101 @@ class CrossCycleParticipantBuilderTests(unittest.TestCase):
         self.assertEqual(result.diagnostics["status"].tolist(), ["loaded", "merged"])
 
 
+class SourceColumnProvenanceTests(unittest.TestCase):
+    """sources records which data columns each table contributed."""
+
+    def test_sources_list_contributed_columns_and_merge_renames(self) -> None:
+        # RHD018 is in both P_MCQ and P_RHQ, so the merge suffixes it.
+        tables = {
+            "P_DEMO": pd.DataFrame({"SEQN": [1.0, 2.0], "RIDAGEYR": [40, 9]}),
+            "P_MCQ": pd.DataFrame(
+                {"SEQN": [1.0, 2.0], "MCQ300C": [1, 9], "RHD018": [None, 120]}
+            ),
+            "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [150]}),
+        }
+
+        result = build_cross_cycle_participant_table(
+            cycles=["2017-2020"],
+            source_families=["DEMO", "MCQ", "RHQ"],
+            table_loader=tables,
+        )
+
+        sources = result.sources.set_index("table")
+        self.assertEqual(sources.loc["P_DEMO", "columns"], ("RIDAGEYR",))
+        self.assertEqual(sources.loc["P_MCQ", "columns"], ("MCQ300C", "RHD018_x"))
+        self.assertEqual(sources.loc["P_RHQ", "columns"], ("RHD018_y",))
+        self.assertEqual(sources.loc["P_DEMO", "source_columns"], ("RIDAGEYR",))
+        self.assertEqual(
+            sources.loc["P_MCQ", "source_columns"], ("MCQ300C", "RHD018")
+        )
+        self.assertEqual(sources.loc["P_RHQ", "source_columns"], ("RHD018",))
+        contributed = {
+            column for columns in result.sources["columns"] for column in columns
+        }
+        cycle_columns = {
+            "SEQN",
+            "nhanes_cycle_id",
+            "nhanes_cycle_label",
+            "nhanes_cycle_start_year",
+            "nhanes_cycle_end_year",
+        }
+        self.assertEqual(contributed | cycle_columns, set(result.data.columns))
+
+
+    def test_untraceable_columns_are_left_out_with_a_warning(self) -> None:
+        # pandas >= 2 raises MergeError instead of producing names the replay
+        # cannot predict, so simulate a merge with non-default suffixes.
+        def merge_with_other_suffixes(tables, *, key, join):
+            items = list(tables.items())
+            merged = items[0][1].copy()
+            for _, frame in items[1:]:
+                merged = merged.merge(
+                    frame, on=key, how=join, suffixes=("_left", "_right")
+                )
+            return merged, pd.DataFrame(
+                columns=[
+                    "table", "join", "right_rows", "right_columns",
+                    "duplicate_key_count", "missing_key_count",
+                    "output_rows", "output_columns",
+                ]
+            )
+
+        tables = {
+            "P_MCQ": pd.DataFrame(
+                {"SEQN": [1.0], "MCQ300C": [9.0], "RHD018": [9999.0]}
+            ),
+            "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [7777.0]}),
+        }
+        with mock.patch.object(
+            cross_cycle, "build_participant_table", merge_with_other_suffixes
+        ), self.assertWarns(cross_cycle.ColumnProvenanceWarning) as caught:
+            result = build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["MCQ", "RHQ"],
+                table_loader=tables,
+            )
+
+        message = str(caught.warning)
+        self.assertIn("RHD018_left, RHD018_right", message)
+        self.assertIn("2017-March 2020 pre-pandemic", message)
+        sources = result.sources.set_index("table")
+        self.assertEqual(sources.loc["P_MCQ", "columns"], ("MCQ300C",))
+        self.assertEqual(sources.loc["P_RHQ", "columns"], ())
+
+    def test_traceable_builds_do_not_warn(self) -> None:
+        tables = {
+            "P_MCQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [9999.0]}),
+            "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [7777.0]}),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", cross_cycle.ColumnProvenanceWarning)
+            build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["MCQ", "RHQ"],
+                table_loader=tables,
+            )
+
+
 def _bp_tables() -> dict[str, pd.DataFrame]:
     return {
         "DEMO_I": pd.DataFrame({"SEQN": [1.0, 2.0], "RIDAGEYR": [40, 50]}),

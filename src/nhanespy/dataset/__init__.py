@@ -2,6 +2,7 @@
 
 from .builder import DatasetBuildError, build_dataset, get
 from .cross_cycle import (
+    ColumnProvenanceWarning,
     CrossCycleBuildResult,
     CrossCycleDiagnostic,
     UnpublishedTableWarning,
@@ -29,6 +30,7 @@ from .recipes import (
 )
 
 __all__ = [
+    "ColumnProvenanceWarning",
     "DatasetBuildError",
     "CrossCycleBuildResult",
     "CrossCycleDiagnostic",

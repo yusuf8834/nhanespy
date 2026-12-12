@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from nhanespy.metadata import MetadataCatalog, get_default_catalog
@@ -180,7 +181,9 @@ def _catalog_hint() -> str:
     return (
         f"The default catalog is a small prototype that only knows {default_names}. "
         "To set codebook-defined refused/don't-know codes to missing for any "
-        "table, use nhanespy.apply_special_codes(df, table_name=...)."
+        "table, use nhanespy.apply_special_codes(df, table_name=...), or "
+        "nhanespy.apply_special_codes_by_source(result) for a cross-cycle "
+        "build."
     )
 
 
@@ -395,6 +398,8 @@ def apply_special_codes(
 
     See Also
     --------
+    apply_special_codes_by_source : Per-cycle, per-table codebook cleaning of
+        a cross-cycle build result.
     clean : Prototype-catalog cleaning that also decodes labels.
     translate : Replace codes with codebook labels.
     translation_lookup : Show which codes the codebook marks as missing.
@@ -414,7 +419,9 @@ def apply_special_codes(
 
     A codebook describes one table. For a frame whose columns come from
     several tables, call this function once per table with ``variables``
-    limited to that table's columns.
+    limited to that table's columns. For the output of
+    :func:`nhanespy.dataset.build_cross_cycle_participant_table`, use
+    :func:`apply_special_codes_by_source`, which does this per cycle.
 
     Examples
     --------
@@ -568,6 +575,350 @@ def apply_special_codes(
     if return_report:
         return target, report
     return target
+
+
+SOURCE_REPORT_COLUMNS = (
+    "cycle_id",
+    "table",
+    "variable",
+    "source_variable",
+    "action",
+    "source",
+    "codes",
+    "meaning",
+    "converted_count",
+    "missing_after",
+)
+SOURCE_ERROR_ACTIONS = frozenset({"raise", "warn"})
+
+
+def apply_special_codes_by_source(
+    data: pd.DataFrame | Any,
+    sources: pd.DataFrame | None = None,
+    *,
+    codebooks: Mapping[str, CodebookSource] | None = None,
+    cycle_column: str = "nhanes_cycle_id",
+    actions: Sequence[str] = ("missing",),
+    errors: str = "raise",
+    unknown: UnknownVariableAction = "warn",
+    return_report: bool = False,
+    cache_dir: str | Path | None = None,
+    overwrite: bool = False,
+    source_base_url: str | None = None,
+    timeout: float | None = None,
+    retries: int | None = None,
+    opener: object | None = None,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
+    """Set codebook special codes to missing in a frame built from many tables.
+
+    This is :func:`apply_special_codes` for the output of
+    :func:`nhanespy.dataset.build_cross_cycle_participant_table`, where one
+    column can come from a different table in each cycle (``BPQ020`` from
+    ``BPQ_H`` in 2013-2014 and ``P_BPQ`` in 2017-March 2020) and the codes
+    can differ between them (``MCQ206`` uses 777/999 in ``MCQ_H`` but
+    77777/99999 in ``MCQ_I``). For every cycle and source table recorded in
+    ``sources``, the table's CDC codebook is fetched once and applied only to
+    that cycle's rows and only to the columns that table contributed.
+
+    Values stay numeric: matching codes become ``NaN`` and nothing else
+    changes. The participant key, the cycle columns, and any column that no
+    source row lists are never touched.
+
+    Parameters
+    ----------
+    data
+        A :class:`~nhanespy.dataset.CrossCycleBuildResult`, or its ``data``
+        frame (pass ``sources`` too). Rows may be filtered or reordered and
+        columns dropped after the build; rows of cycles absent from ``data``
+        and listed columns absent from ``data`` are skipped.
+    sources
+        Source provenance table with ``cycle_id``, ``table``, ``columns``,
+        and optionally ``source_columns``, as in
+        ``CrossCycleBuildResult.sources``. Defaults to ``data.sources`` when
+        ``data`` is a build result.
+    codebooks
+        Optional mapping of table name to parsed codebook (from
+        :func:`nhanespy.codebook` or
+        :func:`nhanespy.metadata.parse_codebook_html`). Tables not in the
+        mapping are fetched through the cached documentation path.
+    cycle_column
+        Column of ``data`` that identifies each row's cycle. Defaults to the
+        builder's ``"nhanes_cycle_id"``; the label column also works.
+    actions
+        Codebook actions to apply, as in :func:`apply_special_codes`.
+    errors
+        What to do when a table's codebook cannot be fetched or parsed, or
+        parses to no variables. ``"raise"`` (default) raises ``ValueError``
+        and returns nothing. ``"warn"`` leaves that table's columns unchanged
+        in its cycle, emits one ``UserWarning`` naming every such table, and
+        adds an ``action="skipped"`` row per table to the report.
+    unknown
+        How to handle contributed columns that are not in their table's
+        codebook: ``"warn"`` (default) emits one warning listing them,
+        ``"ignore"`` leaves them silently, ``"raise"`` raises
+        :class:`~nhanespy.metadata.MetadataNotFoundError`. Such columns are
+        left unchanged.
+    return_report
+        If ``True``, return ``(cleaned_frame, report)``.
+    cache_dir, overwrite, source_base_url, timeout, retries, opener
+        Cache and network controls passed to :func:`nhanespy.codebook` for
+        tables not in ``codebooks``.
+
+    Returns
+    -------
+    pandas.DataFrame or tuple[pandas.DataFrame, pandas.DataFrame]
+        A cleaned copy of the data, optionally with a report holding one row
+        per cycle, table, variable, and action: ``cycle_id``, ``table``,
+        ``variable`` (the column in ``data``), ``source_variable`` (its name
+        in the table, which differs only for merge-suffixed columns such as
+        ``RHD018_x``), and the :func:`apply_special_codes` report columns
+        ``action``, ``source``, ``codes``, ``meaning``, ``converted_count``,
+        and ``missing_after`` (counted within that cycle's rows).
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is a DataFrame and ``sources`` is omitted.
+    ValueError
+        If ``sources`` lacks required columns (for example a ``sources``
+        table saved before ``columns`` was recorded), ``cycle_column`` is not
+        in ``data``, ``errors``/``unknown`` is invalid, or a codebook fails
+        while ``errors="raise"``.
+    MetadataNotFoundError
+        If ``unknown="raise"`` and a contributed column is not in its
+        table's codebook.
+
+    See Also
+    --------
+    apply_special_codes : Clean a frame whose columns come from one table.
+    nhanespy.dataset.build_cross_cycle_participant_table : Build the input.
+
+    Notes
+    -----
+    Rows are matched to cycles with :func:`nhanespy.cycles.cycle_mask`.
+    Tables skipped by the builder as never published (``table_unavailable``
+    in ``result.diagnostics``) have no ``sources`` row and contributed no
+    values, so there is nothing to clean for them. A column whose values are
+    set to missing in only some cycles keeps one dtype across all rows:
+    ``float64`` stays ``float64``, an integer column becomes ``float64``,
+    and nullable dtypes such as ``Int64`` keep their dtype.
+
+    Examples
+    --------
+    >>> from nhanespy.dataset import build_cross_cycle_participant_table
+    >>> from nhanespy.cleaning import apply_special_codes_by_source
+    >>> result = build_cross_cycle_participant_table(  # doctest: +SKIP
+    ...     cycles=["2015-2016", "2017-2020"],
+    ...     source_families=["DEMO", "MCQ", "BPQ"],
+    ... )
+    >>> cleaned, report = apply_special_codes_by_source(  # doctest: +SKIP
+    ...     result, return_report=True
+    ... )
+    >>> report.groupby(["cycle_id", "table"])["converted_count"].sum()  # doctest: +SKIP
+    """
+
+    _validate_unknown_action(unknown)
+    if errors not in SOURCE_ERROR_ACTIONS:
+        raise ValueError("errors must be 'raise' or 'warn'")
+    frame, source_table = _frame_and_sources(data, sources)
+    if source_table.empty:
+        target = frame.copy()
+        report = pd.DataFrame(columns=list(SOURCE_REPORT_COLUMNS))
+        return (target, report) if return_report else target
+    missing_fields = [
+        name for name in ("cycle_id", "table", "columns")
+        if name not in source_table.columns
+    ]
+    if missing_fields:
+        raise ValueError(
+            f"sources is missing column(s) {', '.join(missing_fields)}. "
+            "Rebuild it with build_cross_cycle_participant_table, which "
+            "records the columns each table contributed."
+        )
+    if cycle_column not in frame.columns:
+        raise ValueError(f"Cycle column {cycle_column!r} is not in the data")
+
+    from nhanespy.cycles import cycle_mask
+    from nhanespy.download.tables import normalize_table_name
+
+    injected = {
+        normalize_table_name(name): parsed
+        for name, parsed in (codebooks or {}).items()
+    }
+    fetched: dict[str, CodebookSource | Exception] = {}
+
+    def load_codebook(table: str) -> CodebookSource | Exception:
+        if table not in fetched:
+            try:
+                parsed = _resolve_codebook_source(
+                    table_name=table,
+                    codebook_source=injected.get(table),
+                    cache_dir=cache_dir,
+                    overwrite=overwrite,
+                    source_base_url=source_base_url,
+                    timeout=timeout,
+                    retries=retries,
+                    opener=opener,
+                )
+                if not _codebook_variables(parsed):
+                    raise ValueError("the codebook page has no variable sections")
+            except Exception as exc:  # network, cache, or parse failure
+                if errors == "raise":
+                    raise ValueError(
+                        f"Could not load the codebook for table {table}: {exc}. "
+                        "Pass errors='warn' to clean the other tables and "
+                        "leave this one unchanged."
+                    ) from exc
+                parsed = exc
+            fetched[table] = parsed
+        return fetched[table]
+
+    target = frame.copy()
+    protected = {cycle_column}
+    cycle_values = frame[cycle_column]
+    report_rows: list[dict[str, Any]] = []
+    failed: list[str] = []
+    uncovered: list[str] = []
+
+    for record in source_table.to_dict(orient="records"):
+        cycle_id = str(record["cycle_id"])
+        table = normalize_table_name(str(record["table"]))
+        positions = np.flatnonzero(cycle_mask(cycle_values, cycle_id).to_numpy())
+        listed = _source_columns(record["columns"], table=table)
+        table_names = record.get("source_columns")
+        renamed: dict[str, str] = {}
+        if not _is_missing_scalar(table_names):
+            table_names = _source_columns(table_names, table=table)
+            renamed = dict(zip(listed, table_names, strict=True))
+        columns = [
+            column
+            for column in listed
+            if column in target.columns and column not in protected
+        ]
+        if positions.size == 0 or not columns:
+            continue
+
+        codebook = load_codebook(table)
+        if isinstance(codebook, Exception):
+            failed.append(f"{table} ({cycle_id}): {codebook}")
+            report_rows.append(
+                {
+                    "cycle_id": cycle_id,
+                    "table": table,
+                    "variable": None,
+                    "source_variable": None,
+                    "action": "skipped",
+                    "source": "codebook",
+                    "codes": [],
+                    "meaning": f"Codebook unavailable: {codebook}",
+                    "converted_count": 0,
+                    "missing_after": None,
+                }
+            )
+            continue
+
+        output_by_source = {renamed.get(column, column): column for column in columns}
+        subset = target[columns].iloc[positions].rename(columns=renamed)
+        cleaned, table_report = apply_special_codes(
+            subset,
+            codebook_source=codebook,
+            variables=list(subset.columns),
+            actions=actions,
+            unknown="ignore",
+            return_report=True,
+        )
+        known = {item.name.upper() for item in _codebook_variables(codebook)}
+        uncovered.extend(
+            f"{table}.{source}"
+            for source in subset.columns
+            if str(source).upper() not in known
+        )
+
+        for source, column in output_by_source.items():
+            newly_missing = (cleaned[source].isna() & subset[source].notna()).to_numpy()
+            if not newly_missing.any():
+                continue
+            mask = np.zeros(len(target), dtype=bool)
+            mask[positions[newly_missing]] = True
+            target[column] = target[column].mask(mask)
+
+        for row in table_report.to_dict(orient="records"):
+            report_rows.append(
+                {
+                    "cycle_id": cycle_id,
+                    "table": table,
+                    "variable": output_by_source[row["variable"]],
+                    "source_variable": row["variable"],
+                    **{
+                        name: row[name]
+                        for name in SOURCE_REPORT_COLUMNS[4:]
+                    },
+                }
+            )
+
+    if uncovered and unknown == "raise":
+        raise MetadataNotFoundError(
+            f"No codebook entry for column(s): {_preview(uncovered)}"
+        )
+    if uncovered and unknown == "warn":
+        warnings.warn(
+            "apply_special_codes_by_source() found no codebook entry for "
+            f"{len(uncovered)} column(s) and left them unchanged: "
+            f"{_preview(uncovered)}. Pass unknown='ignore' to silence this "
+            "warning.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if failed:
+        warnings.warn(
+            f"Could not load the codebook for {len(failed)} table(s); their "
+            f"columns were left unchanged in that cycle: {'; '.join(failed)}",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    report = pd.DataFrame(report_rows, columns=list(SOURCE_REPORT_COLUMNS))
+    if return_report:
+        return target, report
+    return target
+
+
+def _frame_and_sources(
+    data: pd.DataFrame | Any,
+    sources: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if isinstance(data, pd.DataFrame):
+        if sources is None:
+            raise TypeError(
+                "Pass sources=result.sources with a DataFrame, or pass the "
+                "CrossCycleBuildResult itself."
+            )
+        return data, sources
+    frame = getattr(data, "data", None)
+    result_sources = getattr(data, "sources", None)
+    if not isinstance(frame, pd.DataFrame) or not isinstance(
+        result_sources, pd.DataFrame
+    ):
+        raise TypeError(
+            "data must be a CrossCycleBuildResult or a DataFrame, "
+            f"not {type(data).__name__}"
+        )
+    return frame, result_sources if sources is None else sources
+
+
+def _is_missing_scalar(value: Any) -> bool:
+    return not isinstance(value, (list, tuple, np.ndarray, pd.Index)) and bool(
+        pd.isna(value)
+    )
+
+
+def _source_columns(value: Any, *, table: str) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple, np.ndarray, pd.Index)):
+        return tuple(str(column) for column in value)
+    raise ValueError(
+        f"sources row for table {table} has no list of contributed columns "
+        f"(got {value!r})"
+    )
 
 
 def apply_missing_codes(
@@ -1008,6 +1359,8 @@ def clean(
 
         cleaned = nhanespy.apply_special_codes(df, table_name="P_MCQ")
 
+    For a cross-cycle build result, use :func:`apply_special_codes_by_source`.
+
     Parameters
     ----------
     frame
@@ -1041,6 +1394,7 @@ def clean(
     --------
     apply_special_codes : Codebook-driven refused/don't-know cleaning for any
         table, without label decoding.
+    apply_special_codes_by_source : The same for a cross-cycle build result.
     translate : Codebook-driven label decoding for any table.
 
     Notes
@@ -1087,6 +1441,7 @@ __all__ = [
     "SpecialCodeRule",
     "apply_missing_codes",
     "apply_special_codes",
+    "apply_special_codes_by_source",
     "clean",
     "decode_labels",
     "translate",

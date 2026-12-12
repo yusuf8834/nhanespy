@@ -7,7 +7,9 @@ The top-level API stays focused on stable access, metadata, cleaning, and
 single-cycle dataset workflows. Newer Phase 6 cross-cycle helpers are exposed
 through their submodules, such as :mod:`nhanespy.cycles`,
 :mod:`nhanespy.mapping`, and :mod:`nhanespy.dataset`, while that experimental
-surface is documented and hardened.
+surface is documented and hardened. Two helpers that work on cross-cycle
+build output are also top-level: :func:`add_pooled_weight` and
+:func:`apply_special_codes_by_source`.
 """
 
 from ._version import __version__, get_version
@@ -15,6 +17,7 @@ from .cleaning import (
     SpecialCodeRule,
     apply_missing_codes,
     apply_special_codes,
+    apply_special_codes_by_source,
     clean,
     decode_labels,
     translate,
@@ -52,6 +55,7 @@ __all__ = [
     "add_pooled_weight",
     "apply_missing_codes",
     "apply_special_codes",
+    "apply_special_codes_by_source",
     "build_dataset",
     "clean",
     "codebook",

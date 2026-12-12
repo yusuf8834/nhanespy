@@ -55,6 +55,19 @@ class UnpublishedTableWarning(UserWarning):
     """
 
 
+class ColumnProvenanceWarning(UserWarning):
+    """Warn that some output columns could not be traced to a source table.
+
+    :func:`build_cross_cycle_participant_table` records in
+    ``result.sources["columns"]`` which ``data`` columns each table
+    contributed. If the within-cycle merge renamed columns in a way the
+    builder could not reproduce, the affected columns are left out of
+    ``columns``, so
+    :func:`nhanespy.cleaning.apply_special_codes_by_source` will not clean
+    them. This warning names them.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class CrossCycleDiagnostic:
     """Record one cross-cycle source loading or merge diagnostic.
@@ -117,7 +130,15 @@ class CrossCycleBuildResult:
     diagnostics
         Loading, skip, key-validation, and merge diagnostics.
     sources
-        Source-table provenance rows for successfully loaded source tables.
+        Source-table provenance rows for successfully loaded source tables,
+        one per cycle and table. ``columns`` is a tuple of the ``data``
+        columns that table contributed (the participant key excluded), and
+        ``source_columns`` gives, in the same order, each one's name in the
+        table itself. The two differ only when two tables of one cycle share
+        a non-key variable and the within-cycle merge added pandas' ``_x`` /
+        ``_y`` suffixes (``RHD018_x`` from ``P_MCQ``, ``RHD018_y`` from
+        ``P_RHQ``). :func:`nhanespy.cleaning.apply_special_codes_by_source`
+        uses both.
     mappings
         Mapping audit table produced from the mapping records used by the
         build.
@@ -273,6 +294,7 @@ def build_cross_cycle_participant_table(
 
     for cycle, cycle_mappings in _group_by_cycle(table_mappings).items():
         loaded_tables: dict[str, pd.DataFrame] = {}
+        cycle_source_rows: dict[str, dict[str, object]] = {}
         for mapping in cycle_mappings:
             if mapping.status not in AVAILABLE_STATUSES:
                 diagnostics.append(_skipped_mapping_diagnostic(mapping))
@@ -311,14 +333,13 @@ def build_cross_cycle_participant_table(
 
             loaded_tables[mapping.source_table] = frame.copy()
             source = source_table_record(mapping.source_table, frame, key=key)
-            source_rows.append(
-                {
-                    "cycle_id": mapping.cycle.cycle_id,
-                    "cycle_label": mapping.cycle.label,
-                    "source_family": mapping.source_family,
-                    **source,
-                }
-            )
+            cycle_source_rows[mapping.source_table] = {
+                "cycle_id": mapping.cycle.cycle_id,
+                "cycle_label": mapping.cycle.label,
+                "source_family": mapping.source_family,
+                **source,
+            }
+            source_rows.append(cycle_source_rows[mapping.source_table])
 
         if not loaded_tables:
             continue
@@ -328,6 +349,20 @@ def build_cross_cycle_participant_table(
             key=key,
             join=join,
         )
+        contributed, untraced = _contributed_columns(loaded_tables, merged, key=key)
+        if untraced:
+            warnings.warn(
+                f"Could not trace {len(untraced)} column(s) of "
+                f"{cycle.label} to a single source table: "
+                f"{', '.join(untraced)}. They are missing from "
+                "result.sources['columns'], so apply_special_codes_by_source "
+                "will not clean them.",
+                ColumnProvenanceWarning,
+                stacklevel=2,
+            )
+        for table_name, (columns, table_columns) in contributed.items():
+            cycle_source_rows[table_name]["columns"] = columns
+            cycle_source_rows[table_name]["source_columns"] = table_columns
         annotated = _annotate_cycle_columns(
             merged,
             cycle=cycle,
@@ -738,6 +773,68 @@ def _merge_diagnostics(
     return output
 
 
+def _contributed_columns(
+    tables: Mapping[str, pd.DataFrame],
+    merged: pd.DataFrame,
+    *,
+    key: str,
+) -> tuple[dict[str, tuple[tuple[str, ...], tuple[str, ...]]], list[str]]:
+    """Return the merged-output columns each source table contributed.
+
+    ``build_participant_table`` merges tables in order with pandas' default
+    ``("_x", "_y")`` suffixes, so a non-key column present in two tables of
+    one cycle (for example ``RHD018`` in ``P_MCQ`` and ``P_RHQ``) appears as
+    ``RHD018_x`` and ``RHD018_y``. This replays that renaming on column names
+    only and returns, per table, its output columns (key excluded) and the
+    matching column names in the table itself, plus the output columns that
+    could not be traced to one table (empty unless the replay disagrees
+    with the merged columns).
+    """
+
+    owners: list[tuple[str, str, str]] = []  # (output, table, source column)
+    for table_name, frame in tables.items():
+        incoming = [str(column) for column in frame.columns if column != key]
+        overlap = {output for output, _, _ in owners} & set(incoming)
+        owners = [
+            (f"{output}_x" if output in overlap else output, table, source)
+            for output, table, source in owners
+        ]
+        owners.extend(
+            (f"{column}_y" if column in overlap else column, table_name, column)
+            for column in incoming
+        )
+
+    output_columns = {str(column) for column in merged.columns if column != key}
+    if {output for output, _, _ in owners} != output_columns:
+        # pandas renamed differently than replayed above: keep only columns
+        # that kept their name and come from exactly one table.
+        sources = [source for _, _, source in owners]
+        owners = [
+            (source, table, source)
+            for _, table, source in owners
+            if source in output_columns and sources.count(source) == 1
+        ]
+
+    contributed: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    for table_name in tables:
+        rows = [
+            (output, source)
+            for output, table, source in owners
+            if table == table_name
+        ]
+        contributed[table_name] = (
+            tuple(output for output, _ in rows),
+            tuple(source for _, source in rows),
+        )
+    traced = {output for output, _, _ in owners}
+    untraced = [
+        str(column)
+        for column in merged.columns
+        if column != key and str(column) not in traced
+    ]
+    return contributed, untraced
+
+
 def _annotate_cycle_columns(
     frame: pd.DataFrame,
     *,
@@ -784,6 +881,7 @@ def _diagnostics_to_dataframe(
 
 
 __all__ = [
+    "ColumnProvenanceWarning",
     "CrossCycleBuildResult",
     "CrossCycleDiagnostic",
     "UnpublishedTableWarning",
