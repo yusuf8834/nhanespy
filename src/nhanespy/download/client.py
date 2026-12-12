@@ -171,13 +171,40 @@ def download_xpt_file(
     ) from last_error
 
 
-def read_xpt_file(path: str | Path) -> pd.DataFrame:
+# SAS XPORT files written by NCHS store some true zeros (zero survey weights,
+# zero blood-pressure readings, ...) as the smallest positive IBM float, which
+# every XPT reader returns as about 5.4e-79 instead of 0.
+XPT_TINY_ZERO_TOLERANCE = 1e-70
+
+
+def _normalize_tiny_zeroes(frame: pd.DataFrame) -> pd.DataFrame:
+    """Replace XPT near-zero float encodings with literal zero, in place."""
+
+    for column in frame.select_dtypes(include="float").columns:
+        absolute = frame[column].abs()
+        mask = absolute.gt(0) & absolute.lt(XPT_TINY_ZERO_TOLERANCE)
+        if mask.any():
+            frame.loc[mask, column] = 0.0
+    return frame
+
+
+def read_xpt_file(
+    path: str | Path,
+    *,
+    normalize_tiny_zeroes: bool = True,
+) -> pd.DataFrame:
     """Read an NHANES XPT file into a pandas DataFrame.
 
     Parameters
     ----------
     path
         Local XPT file path.
+    normalize_tiny_zeroes
+        If ``True`` (default), convert the near-zero values that NHANES XPT
+        files use to encode zero (about ``5.4e-79``) to literal ``0.0``. Without
+        this, a filter such as ``WTMEC2YR > 0`` keeps participants whose exam
+        weight is zero. Pass ``False`` to get the values exactly as pandas
+        parses them.
 
     Returns
     -------
@@ -192,9 +219,12 @@ def read_xpt_file(path: str | Path) -> pd.DataFrame:
 
     source = Path(path)
     try:
-        return pd.read_sas(source, format="xport")
+        frame = pd.read_sas(source, format="xport")
     except Exception as exc:
         raise NHANESParseError(f"Could not parse NHANES XPT file: {source}") from exc
+    if normalize_tiny_zeroes:
+        _normalize_tiny_zeroes(frame)
+    return frame
 
 
 def load_xpt_from_url(

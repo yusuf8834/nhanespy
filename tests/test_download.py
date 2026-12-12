@@ -167,6 +167,34 @@ class XptParseTests(unittest.TestCase):
             self.assertTrue(result.equals(frame))
             read.assert_called_once_with(source, format="xport")
 
+    def test_read_xpt_file_normalizes_tiny_zeroes_by_default(self) -> None:
+        tiny = 5.397605346934028e-79
+        frame = pd.DataFrame(
+            {
+                "SEQN": [1.0, 2.0, 3.0],
+                "WTMEC2YR": [tiny, 12345.6, float("nan")],
+                "BPXSY1": [-tiny, 120.0, 0.5],
+                "TEXT": [b"a", b"b", b"c"],
+            }
+        )
+        with workspace_temp_dir() as tmp:
+            source = Path(tmp) / "DEMO_J.XPT"
+            source.write_bytes(b"not real xpt")
+
+            with patch(
+                "nhanespy.download.client.pd.read_sas",
+                side_effect=lambda *args, **kwargs: frame.copy(),
+            ):
+                result = read_xpt_file(source)
+                raw = read_xpt_file(source, normalize_tiny_zeroes=False)
+
+        self.assertEqual(result["WTMEC2YR"].iloc[0], 0.0)
+        self.assertEqual(int((result["WTMEC2YR"] > 0).sum()), 1)
+        self.assertTrue(pd.isna(result["WTMEC2YR"].iloc[2]))
+        self.assertEqual(result["BPXSY1"].tolist(), [0.0, 120.0, 0.5])
+        self.assertEqual(result["TEXT"].tolist(), [b"a", b"b", b"c"])
+        self.assertEqual(raw["WTMEC2YR"].iloc[0], tiny)
+
     def test_read_xpt_file_wraps_parse_errors(self) -> None:
         with workspace_temp_dir() as tmp:
             source = Path(tmp) / "BROKEN.XPT"

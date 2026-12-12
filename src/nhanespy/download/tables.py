@@ -153,7 +153,10 @@ def table(
 
     This is the R ``nhanes("DEMO_J")``-style raw table path. It only loads the
     XPT file into pandas; label translation, missing-code cleaning, and safe
-    dataset merging remain separate metadata-driven steps. When cache,
+    dataset merging remain separate metadata-driven steps. The one exception
+    is the near-zero value NHANES XPT files use to encode zero (about
+    ``5.4e-79``, for example in zero exam weights), which is returned as
+    literal ``0.0``. When cache,
     timeout, retry, or source-base arguments are omitted, package options are
     used; explicit arguments override package options.
     """
