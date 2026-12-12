@@ -10,6 +10,7 @@ from .cross_cycle import (
 )
 from .participant import (
     MergeDiagnostic,
+    SharedColumnWarning,
     build_participant_table,
     validate_one_row_per_participant,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "RecipeDerivedFeature",
     "RecipeSource",
     "RecipeVariable",
+    "SharedColumnWarning",
     "UnpublishedTableWarning",
     "build_dataset",
     "build_cross_cycle_participant_table",

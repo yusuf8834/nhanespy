@@ -37,7 +37,10 @@ from nhanespy.provenance import source_table_record
 
 from .participant import (
     JOIN_KEY,
-    build_participant_table,
+    SHARED_COLUMN_SEPARATOR,
+    SharedColumnWarning,
+    _merge_participant_tables,
+    _shared_column_renames,
     validate_one_row_per_participant,
 )
 
@@ -60,8 +63,8 @@ class ColumnProvenanceWarning(UserWarning):
 
     :func:`build_cross_cycle_participant_table` records in
     ``result.sources["columns"]`` which ``data`` columns each table
-    contributed. If the within-cycle merge renamed columns in a way the
-    builder could not reproduce, the affected columns are left out of
+    contributed. If the within-cycle merge produced column names other than
+    the ones the builder expected, the affected columns are left out of
     ``columns``, so
     :func:`nhanespy.cleaning.apply_special_codes_by_source` will not clean
     them. This warning names them.
@@ -84,7 +87,8 @@ class CrossCycleDiagnostic:
         Processing stage: ``"mapping"``, ``"load"``, or ``"merge"``.
     status
         Diagnostic status such as ``"loaded"``, ``"merged"``,
-        ``"deferred"``, ``"load_error"``, or ``"key_error"``.
+        ``"deferred"``, ``"load_error"``, ``"key_error"``, or
+        ``"merge_error"``.
     action
         Action taken for the table, for example ``"loaded"``, ``"skipped"``,
         or the merge join strategy.
@@ -97,7 +101,9 @@ class CrossCycleDiagnostic:
     output_rows, output_columns
         Merge output shape when applicable.
     message
-        Human-readable detail for skipped mappings or errors.
+        Human-readable detail for skipped mappings or errors. On ``"merged"``
+        rows, the columns renamed because another table of the cycle has
+        them (``"... RHD018 -> RHD018__MCQ"``).
     """
 
     cycle_id: str
@@ -134,11 +140,13 @@ class CrossCycleBuildResult:
         one per cycle and table. ``columns`` is a tuple of the ``data``
         columns that table contributed (the participant key excluded), and
         ``source_columns`` gives, in the same order, each one's name in the
-        table itself. The two differ only when two tables of one cycle share
-        a non-key variable and the within-cycle merge added pandas' ``_x`` /
-        ``_y`` suffixes (``RHD018_x`` from ``P_MCQ``, ``RHD018_y`` from
-        ``P_RHQ``). :func:`nhanespy.cleaning.apply_special_codes_by_source`
-        uses both.
+        table itself. The two differ only for a variable that two tables of
+        one cycle share, which is kept once per table as ``NAME__FAMILY``
+        (``RHD018__MCQ`` from ``P_MCQ``, ``RHD018__RHQ`` from ``P_RHQ``; see
+        :func:`build_cross_cycle_participant_table`).
+        :func:`nhanespy.cleaning.apply_special_codes_by_source` uses both.
+        Tables of a cycle whose merge failed with ``errors="ignore"`` have no
+        row.
     mappings
         Mapping audit table produced from the mapping records used by the
         build.
@@ -207,10 +215,15 @@ def build_cross_cycle_participant_table(
         To select rows, use :func:`nhanespy.cycles.cycle_mask` or
         :func:`nhanespy.cycles.select_cycles`, which accept any alias.
     errors
-        ``"raise"`` raises on load failures or unsafe participant keys.
-        ``"ignore"`` records diagnostics and skips failing source tables.
-        In both modes, a table that CDC never published for a cycle is
-        skipped as described under ``published_tables``.
+        ``"raise"`` raises on load failures, unsafe participant keys, or a
+        failed within-cycle merge. ``"ignore"`` records diagnostics and
+        skips failing source tables. If the merge of a cycle's tables fails
+        (for example ``SEQN`` is numeric in one table and text in another),
+        ``"ignore"`` leaves that whole cycle out of ``data`` and ``sources``
+        and adds one diagnostics row per table with stage ``"merge"``,
+        status ``"merge_error"``, and action ``"skipped"``. In both modes,
+        a table that CDC never published for a cycle is skipped as described
+        under ``published_tables``.
     published_tables
         Which tables CDC published, used only after a table fails to load to
         tell an expected gap (for example ``BPXO_I``: the oscillometric blood
@@ -248,12 +261,37 @@ def build_cross_cycle_participant_table(
         source table fails to load or validate while ``errors="raise"``. Also
         raised with ``errors="raise"`` when a source family was never
         published in any requested cycle, which usually means a misspelled
-        family or table name.
+        family or table name, or when a cycle's tables cannot be merged; the
+        message names the cycle and the tables.
     TypeError
         If ``mappings`` contains unsupported record types.
 
+    Warns
+    -----
+    UnpublishedTableWarning
+        If tables CDC never published were skipped.
+    SharedColumnWarning
+        If a variable is found in more than one table of a cycle.
+    ColumnProvenanceWarning
+        If some ``data`` columns cannot be traced to one source table.
+
     Notes
     -----
+    Some variables appear in two tables of one cycle, for example ``RHD018``
+    in both ``MCQ_J`` and ``RHQ_J``, or a subsample weight such as
+    ``WTSAPRP`` in several laboratory tables. Each table's copy is kept
+    under ``NAME__FAMILY`` (``RHD018__MCQ`` and ``RHD018__RHQ``), with the
+    table name instead of the family if two tables of the cycle share a
+    family. The copies are not compared or combined: ``RHD018`` is filled
+    in ``MCQ_J`` and ``RHQ_J`` for different participants, so dropping either
+    copy would lose data. A variable renamed in one cycle is renamed in every
+    cycle of the build, so each table's copy keeps one name across cycles.
+    The merge diagnostics ``message`` lists the renames, and one
+    :class:`SharedColumnWarning` names them. Combine the copies yourself if
+    they mean the same thing, for example
+    ``data["RHD018"] = data["RHD018__RHQ"].combine_first(data["RHD018__MCQ"])``.
+    NHANESPy 0.2.0 and earlier used pandas' ``_x``/``_y`` suffixes here.
+
     R ``nhanesA::nhanes`` loads one table at a time and returns a data frame.
     This Python builder is intentionally stricter: it rejects missing or
     duplicate participant keys before merging and returns diagnostics/provenance
@@ -291,13 +329,14 @@ def build_cross_cycle_participant_table(
     unpublished: list[SourceTableMapping] = []
     source_rows: list[dict[str, object]] = []
     combined_frames: list[pd.DataFrame] = []
+    loaded_cycles: list[_LoadedCycle] = []
 
     for cycle, cycle_mappings in _group_by_cycle(table_mappings).items():
-        loaded_tables: dict[str, pd.DataFrame] = {}
-        cycle_source_rows: dict[str, dict[str, object]] = {}
+        loaded = _LoadedCycle(cycle, cycle_mappings)
+        loaded_cycles.append(loaded)
         for mapping in cycle_mappings:
             if mapping.status not in AVAILABLE_STATUSES:
-                diagnostics.append(_skipped_mapping_diagnostic(mapping))
+                loaded.diagnostics.append(_skipped_mapping_diagnostic(mapping))
                 continue
 
             try:
@@ -305,12 +344,12 @@ def build_cross_cycle_participant_table(
             except Exception as exc:
                 gap_status, check_note = publication.gap_status(mapping)
                 if gap_status is not None:
-                    diagnostics.append(
+                    loaded.diagnostics.append(
                         _unpublished_table_diagnostic(mapping, gap_status, exc)
                     )
                     unpublished.append(mapping)
                     continue
-                diagnostics.append(_load_error_diagnostic(mapping, exc))
+                loaded.diagnostics.append(_load_error_diagnostic(mapping, exc))
                 if errors == "raise":
                     raise ValueError(
                         f"Could not load table {mapping.source_table} "
@@ -318,7 +357,7 @@ def build_cross_cycle_participant_table(
                     ) from exc
                 continue
 
-            diagnostics.append(_loaded_table_diagnostic(mapping, frame, key=key))
+            loaded.diagnostics.append(_loaded_table_diagnostic(mapping, frame, key=key))
             try:
                 validate_one_row_per_participant(
                     frame,
@@ -326,30 +365,61 @@ def build_cross_cycle_participant_table(
                     key=key,
                 )
             except ValueError as exc:
-                diagnostics.append(_key_error_diagnostic(mapping, frame, key, exc))
+                loaded.diagnostics.append(
+                    _key_error_diagnostic(mapping, frame, key, exc)
+                )
                 if errors == "raise":
                     raise
                 continue
 
-            loaded_tables[mapping.source_table] = frame.copy()
+            loaded.tables[mapping.source_table] = frame.copy()
             source = source_table_record(mapping.source_table, frame, key=key)
-            cycle_source_rows[mapping.source_table] = {
+            loaded.source_rows[mapping.source_table] = {
                 "cycle_id": mapping.cycle.cycle_id,
                 "cycle_label": mapping.cycle.label,
                 "source_family": mapping.source_family,
                 **source,
             }
-            source_rows.append(cycle_source_rows[mapping.source_table])
 
-        if not loaded_tables:
+    # A variable found in two tables of any one cycle is renamed in every
+    # cycle, so each table's copy keeps one name across the whole build.
+    shared = _shared_columns(loaded_cycles, key=key)
+    renamed_by_column: dict[str, set[str]] = {}
+    for loaded in loaded_cycles:
+        cycle = loaded.cycle
+        diagnostics.extend(loaded.diagnostics)
+        if not loaded.tables:
             continue
 
-        merged, merge_diagnostics = build_participant_table(
-            loaded_tables,
-            key=key,
-            join=join,
+        labels = _table_labels(loaded.tables, loaded.mappings)
+        try:
+            renames = _shared_column_renames(
+                loaded.tables,
+                key=key,
+                labels=labels,
+                shared=shared,
+            )
+            merged, merge_diagnostics = _merge_participant_tables(
+                loaded.tables,
+                key=key,
+                join=join,
+                renames=renames,
+            )
+        except Exception as exc:
+            diagnostics.extend(_merge_error_diagnostics(loaded, exc))
+            if errors == "raise":
+                raise ValueError(
+                    f"Could not merge tables {', '.join(loaded.tables)} "
+                    f"for cycle {cycle.label}: {exc}"
+                ) from exc
+            continue
+
+        for table_name, table_renames in renames.items():
+            for column in table_renames:
+                renamed_by_column.setdefault(str(column), set()).add(labels[table_name])
+        contributed, untraced = _contributed_columns(
+            loaded.tables, merged, key=key, renames=renames
         )
-        contributed, untraced = _contributed_columns(loaded_tables, merged, key=key)
         if untraced:
             warnings.warn(
                 f"Could not trace {len(untraced)} column(s) of "
@@ -361,8 +431,9 @@ def build_cross_cycle_participant_table(
                 stacklevel=2,
             )
         for table_name, (columns, table_columns) in contributed.items():
-            cycle_source_rows[table_name]["columns"] = columns
-            cycle_source_rows[table_name]["source_columns"] = table_columns
+            loaded.source_rows[table_name]["columns"] = columns
+            loaded.source_rows[table_name]["source_columns"] = table_columns
+        source_rows.extend(loaded.source_rows.values())
         annotated = _annotate_cycle_columns(
             merged,
             cycle=cycle,
@@ -376,8 +447,22 @@ def build_cross_cycle_participant_table(
             _merge_diagnostics(
                 cycle,
                 merge_diagnostics,
-                table_mappings=cycle_mappings,
+                table_mappings=loaded.mappings,
+                renames=renames,
             )
+        )
+
+    if renamed_by_column:
+        described = "; ".join(
+            f"{column} ({', '.join(sorted(families))})"
+            for column, families in sorted(renamed_by_column.items())
+        )
+        warnings.warn(
+            "Variable(s) found in more than one table of a cycle were kept "
+            f"once per table as NAME{SHARED_COLUMN_SEPARATOR}FAMILY: "
+            f"{described}. See result.sources and result.diagnostics.",
+            SharedColumnWarning,
+            stacklevel=2,
         )
 
     _report_unpublished_tables(
@@ -397,6 +482,50 @@ def build_cross_cycle_participant_table(
         sources=pd.DataFrame(source_rows),
         mappings=mapping_records_to_dataframe(mapping_records),
     )
+
+
+@dataclass(slots=True)
+class _LoadedCycle:
+    """Tables, provenance rows, and diagnostics loaded for one cycle."""
+
+    cycle: NHANESCycle
+    mappings: list[SourceTableMapping]
+    tables: dict[str, pd.DataFrame] = field(default_factory=dict)
+    source_rows: dict[str, dict[str, object]] = field(default_factory=dict)
+    diagnostics: list[CrossCycleDiagnostic] = field(default_factory=list)
+
+
+def _shared_columns(loaded_cycles: list[_LoadedCycle], *, key: str) -> set[str]:
+    """Return non-key column names found in two or more tables of a cycle."""
+
+    shared: set[str] = set()
+    for loaded in loaded_cycles:
+        seen: set[str] = set()
+        for frame in loaded.tables.values():
+            for column in frame.columns:
+                if column == key:
+                    continue
+                if column in seen:
+                    shared.add(column)
+                seen.add(column)
+    return shared
+
+
+def _table_labels(
+    tables: Mapping[str, pd.DataFrame],
+    mappings: list[SourceTableMapping],
+) -> dict[str, str]:
+    """Label each table by its source family, or its name if not unique."""
+
+    families = {mapping.source_table: mapping.source_family for mapping in mappings}
+    labels = {table: str(families.get(table) or table) for table in tables}
+    counts: dict[str, int] = {}
+    for label in labels.values():
+        counts[label] = counts.get(label, 0) + 1
+    return {
+        table: label if counts[label] == 1 else table
+        for table, label in labels.items()
+    }
 
 
 def _resolve_mapping_records(
@@ -744,33 +873,71 @@ def _merge_diagnostics(
     merge_diagnostics: pd.DataFrame,
     *,
     table_mappings: list[SourceTableMapping],
+    renames: Mapping[str, Mapping[str, str]],
 ) -> list[CrossCycleDiagnostic]:
-    families_by_table = {
-        mapping.source_table: mapping.source_family
-        for mapping in table_mappings
-    }
+    mappings_by_table = {mapping.source_table: mapping for mapping in table_mappings}
     output: list[CrossCycleDiagnostic] = []
     for row in merge_diagnostics.to_dict(orient="records"):
         table = str(row["table"])
+        mapping = mappings_by_table.get(table)
+        table_renames = renames.get(table)
         output.append(
             CrossCycleDiagnostic(
                 cycle_id=cycle.cycle_id,
                 cycle_label=cycle.label,
-                source_family=families_by_table.get(table),
+                source_family=mapping.source_family if mapping else None,
                 source_table=table,
                 stage="merge",
                 status="merged",
                 action=str(row["join"]),
-                required=True,
+                required=mapping.required if mapping else True,
                 row_count=int(row["right_rows"]),
                 column_count=int(row["right_columns"]),
                 duplicate_key_count=int(row["duplicate_key_count"]),
                 missing_key_count=int(row["missing_key_count"]),
                 output_rows=int(row["output_rows"]),
                 output_columns=int(row["output_columns"]),
+                message=(
+                    "Renamed column(s) shared with another table of this "
+                    "cycle: "
+                    + ", ".join(
+                        f"{column} -> {renamed}"
+                        for column, renamed in table_renames.items()
+                    )
+                    if table_renames
+                    else None
+                ),
             )
         )
     return output
+
+
+def _merge_error_diagnostics(
+    loaded: _LoadedCycle,
+    exc: Exception,
+) -> list[CrossCycleDiagnostic]:
+    mappings_by_table = {mapping.source_table: mapping for mapping in loaded.mappings}
+    message = (
+        f"Could not merge tables {', '.join(loaded.tables)} for cycle "
+        f"{loaded.cycle.label}: {exc}. No rows of this cycle are in "
+        "result.data."
+    )
+    return [
+        CrossCycleDiagnostic(
+            cycle_id=loaded.cycle.cycle_id,
+            cycle_label=loaded.cycle.label,
+            source_family=mappings_by_table[table].source_family,
+            source_table=table,
+            stage="merge",
+            status="merge_error",
+            action="skipped",
+            required=mappings_by_table[table].required,
+            row_count=int(frame.shape[0]),
+            column_count=int(frame.shape[1]),
+            message=message,
+        )
+        for table, frame in loaded.tables.items()
+    ]
 
 
 def _contributed_columns(
@@ -778,35 +945,32 @@ def _contributed_columns(
     merged: pd.DataFrame,
     *,
     key: str,
+    renames: Mapping[str, Mapping[str, str]],
 ) -> tuple[dict[str, tuple[tuple[str, ...], tuple[str, ...]]], list[str]]:
     """Return the merged-output columns each source table contributed.
 
-    ``build_participant_table`` merges tables in order with pandas' default
-    ``("_x", "_y")`` suffixes, so a non-key column present in two tables of
-    one cycle (for example ``RHD018`` in ``P_MCQ`` and ``P_RHQ``) appears as
-    ``RHD018_x`` and ``RHD018_y``. This replays that renaming on column names
-    only and returns, per table, its output columns (key excluded) and the
-    matching column names in the table itself, plus the output columns that
-    could not be traced to one table (empty unless the replay disagrees
-    with the merged columns).
+    Shared non-key columns are renamed before the merge (``RHD018`` in
+    ``P_MCQ`` and ``P_RHQ`` becomes ``RHD018__MCQ`` and ``RHD018__RHQ``);
+    ``renames`` gives those new names per table. This returns, per table, its
+    output columns (key excluded) and the matching column names in the table
+    itself, plus the output columns that could not be traced to one table
+    (empty unless the merged columns disagree with ``renames``).
     """
 
-    owners: list[tuple[str, str, str]] = []  # (output, table, source column)
-    for table_name, frame in tables.items():
-        incoming = [str(column) for column in frame.columns if column != key]
-        overlap = {output for output, _, _ in owners} & set(incoming)
-        owners = [
-            (f"{output}_x" if output in overlap else output, table, source)
-            for output, table, source in owners
-        ]
-        owners.extend(
-            (f"{column}_y" if column in overlap else column, table_name, column)
-            for column in incoming
+    owners: list[tuple[str, str, str]] = [  # (output, table, source column)
+        (
+            str(renames.get(table_name, {}).get(column, column)),
+            table_name,
+            str(column),
         )
+        for table_name, frame in tables.items()
+        for column in frame.columns
+        if column != key
+    ]
 
     output_columns = {str(column) for column in merged.columns if column != key}
     if {output for output, _, _ in owners} != output_columns:
-        # pandas renamed differently than replayed above: keep only columns
+        # The merge did not produce the expected names: keep only columns
         # that kept their name and come from exactly one table.
         sources = [source for _, _, source in owners]
         owners = [

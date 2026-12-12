@@ -12,6 +12,7 @@ import nhanespy.dataset.cross_cycle as cross_cycle
 from nhanespy.cycles import select_cycles
 from nhanespy.dataset import (
     CrossCycleBuildResult,
+    SharedColumnWarning,
     UnpublishedTableWarning,
     build_cross_cycle_participant_table,
 )
@@ -270,16 +271,17 @@ class SourceColumnProvenanceTests(unittest.TestCase):
             "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [150]}),
         }
 
-        result = build_cross_cycle_participant_table(
-            cycles=["2017-2020"],
-            source_families=["DEMO", "MCQ", "RHQ"],
-            table_loader=tables,
-        )
+        with self.assertWarns(SharedColumnWarning):
+            result = build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["DEMO", "MCQ", "RHQ"],
+                table_loader=tables,
+            )
 
         sources = result.sources.set_index("table")
         self.assertEqual(sources.loc["P_DEMO", "columns"], ("RIDAGEYR",))
-        self.assertEqual(sources.loc["P_MCQ", "columns"], ("MCQ300C", "RHD018_x"))
-        self.assertEqual(sources.loc["P_RHQ", "columns"], ("RHD018_y",))
+        self.assertEqual(sources.loc["P_MCQ", "columns"], ("MCQ300C", "RHD018__MCQ"))
+        self.assertEqual(sources.loc["P_RHQ", "columns"], ("RHD018__RHQ",))
         self.assertEqual(sources.loc["P_DEMO", "source_columns"], ("RIDAGEYR",))
         self.assertEqual(
             sources.loc["P_MCQ", "source_columns"], ("MCQ300C", "RHD018")
@@ -299,9 +301,9 @@ class SourceColumnProvenanceTests(unittest.TestCase):
 
 
     def test_untraceable_columns_are_left_out_with_a_warning(self) -> None:
-        # pandas >= 2 raises MergeError instead of producing names the replay
-        # cannot predict, so simulate a merge with non-default suffixes.
-        def merge_with_other_suffixes(tables, *, key, join):
+        # The builder renames shared columns itself, so simulate a merge
+        # that produced other names.
+        def merge_with_other_suffixes(tables, *, key, join, renames):
             items = list(tables.items())
             merged = items[0][1].copy()
             for _, frame in items[1:]:
@@ -323,7 +325,7 @@ class SourceColumnProvenanceTests(unittest.TestCase):
             "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [7777.0]}),
         }
         with mock.patch.object(
-            cross_cycle, "build_participant_table", merge_with_other_suffixes
+            cross_cycle, "_merge_participant_tables", merge_with_other_suffixes
         ), self.assertWarns(cross_cycle.ColumnProvenanceWarning) as caught:
             result = build_cross_cycle_participant_table(
                 cycles=["2017-2020"],
@@ -344,12 +346,217 @@ class SourceColumnProvenanceTests(unittest.TestCase):
             "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [7777.0]}),
         }
         with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SharedColumnWarning)
             warnings.simplefilter("error", cross_cycle.ColumnProvenanceWarning)
             build_cross_cycle_participant_table(
                 cycles=["2017-2020"],
                 source_families=["MCQ", "RHQ"],
                 table_loader=tables,
             )
+
+
+class SharedColumnTests(unittest.TestCase):
+    """A variable found in two tables of one cycle is kept once per table."""
+
+    def test_shared_variable_is_named_by_family_in_every_cycle(self) -> None:
+        # RHD018 is shared in 2017-2018 only; RHQ_I has it alone, but its
+        # copy gets the same RHD018__RHQ name so the cycles line up.
+        tables = {
+            "MCQ_I": pd.DataFrame({"SEQN": [1.0], "MCQ300C": [1.0]}),
+            "RHQ_I": pd.DataFrame({"SEQN": [1.0], "RHD018": [140.0]}),
+            "MCQ_J": pd.DataFrame(
+                {"SEQN": [5.0, 6.0], "MCQ300C": [2.0, 1.0], "RHD018": [130.0, None]}
+            ),
+            "RHQ_J": pd.DataFrame({"SEQN": [6.0], "RHD018": [150.0]}),
+        }
+
+        with self.assertWarns(SharedColumnWarning) as caught:
+            result = build_cross_cycle_participant_table(
+                cycles=["2015-2016", "2017-2018"],
+                source_families=["MCQ", "RHQ"],
+                table_loader=tables,
+            )
+
+        self.assertIn("RHD018 (MCQ, RHQ)", str(caught.warning))
+        self.assertEqual(
+            sorted(column for column in result.data.columns if "RHD" in column),
+            ["RHD018__MCQ", "RHD018__RHQ"],
+        )
+        values = result.data.set_index("SEQN")
+        self.assertEqual(values.loc[1.0, "RHD018__RHQ"], 140.0)
+        self.assertEqual(values.loc[5.0, "RHD018__MCQ"], 130.0)
+        self.assertEqual(values.loc[6.0, "RHD018__RHQ"], 150.0)
+        self.assertTrue(pd.isna(values.loc[6.0, "RHD018__MCQ"]))
+        sources = result.sources.set_index("table")
+        self.assertEqual(sources.loc["RHQ_I", "columns"], ("RHD018__RHQ",))
+        self.assertEqual(sources.loc["RHQ_I", "source_columns"], ("RHD018",))
+        self.assertEqual(
+            sources.loc["MCQ_J", "columns"], ("MCQ300C", "RHD018__MCQ")
+        )
+        self.assertEqual(sources.loc["MCQ_J", "source_columns"], ("MCQ300C", "RHD018"))
+        merge_rows = result.diagnostics.query("stage == 'merge'").set_index(
+            "source_table"
+        )
+        self.assertEqual(
+            merge_rows.loc["MCQ_J", "message"],
+            "Renamed column(s) shared with another table of this cycle: "
+            "RHD018 -> RHD018__MCQ",
+        )
+        self.assertTrue(pd.isna(merge_rows.loc["MCQ_I", "message"]))
+
+    def test_shared_variable_in_many_tables_does_not_fail(self) -> None:
+        # pandas suffixes failed with four copies; a literal A_x column next
+        # to another table's A also made pandas raise MergeError.
+        tables = {
+            f"P_{family}": pd.DataFrame({"SEQN": [1.0], "WTSAPRP": [float(i)]})
+            for i, family in enumerate(["UAS", "UHG", "UM", "UNI"])
+        }
+        tables["P_UAS"]["WTSAPRP_x"] = 9.0
+
+        with self.assertWarns(SharedColumnWarning):
+            result = build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["UAS", "UHG", "UM", "UNI"],
+                table_loader=tables,
+                errors="ignore",
+            )
+
+        row = result.data.iloc[0]
+        self.assertEqual(
+            [row[f"WTSAPRP__{f}"] for f in ["UAS", "UHG", "UM", "UNI"]],
+            [0.0, 1.0, 2.0, 3.0],
+        )
+        self.assertEqual(row["WTSAPRP_x"], 9.0)
+
+    def test_builds_without_shared_variables_are_unchanged(self) -> None:
+        tables = {
+            "P_DEMO": pd.DataFrame({"SEQN": [1.0, 2.0], "RIDAGEYR": [40, 9]}),
+            "P_GHB": pd.DataFrame({"SEQN": [1.0], "LBXGH": [5.5]}),
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SharedColumnWarning)
+            result = build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["DEMO", "GHB"],
+                table_loader=tables,
+            )
+
+        expected = pd.merge(
+            tables["P_DEMO"], tables["P_GHB"], on="SEQN", how="outer"
+        )
+        pd.testing.assert_frame_equal(
+            result.data[["SEQN", "RIDAGEYR", "LBXGH"]], expected
+        )
+        self.assertTrue(result.diagnostics["message"].isna().all())
+
+    def test_two_tables_of_one_family_are_labelled_by_table(self) -> None:
+        # Variable mappings may point one family at two tables of a cycle.
+        mappings = [
+            SourceVariableMapping(
+                "menarche_month_mcq", "2017-2020", source_table="P_MCQ",
+                source_family="RH", source_variable="RHD018",
+            ),
+            SourceVariableMapping(
+                "menarche_month_rhq", "2017-2020", source_table="P_RHQ",
+                source_family="RH", source_variable="RHD018",
+            ),
+        ]
+        tables = {
+            "P_MCQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [1.0]}),
+            "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [2.0]}),
+        }
+        with self.assertWarns(SharedColumnWarning):
+            result = build_cross_cycle_participant_table(
+                mappings, table_loader=tables
+            )
+
+        self.assertIn("RHD018__P_MCQ", result.data.columns)
+        self.assertIn("RHD018__P_RHQ", result.data.columns)
+
+
+class MergeErrorTests(unittest.TestCase):
+    """Merge failures follow ``errors`` like load failures do."""
+
+    @staticmethod
+    def _tables() -> dict[str, pd.DataFrame]:
+        return {
+            "DEMO_J": pd.DataFrame({"SEQN": [1.0], "RIDAGEYR": [40]}),
+            "MCQ_J": pd.DataFrame({"SEQN": [1.0], "MCQ300C": [2.0]}),
+            "P_DEMO": pd.DataFrame({"SEQN": [5.0], "RIDAGEYR": [30]}),
+            # A string key cannot be merged with the float key of P_DEMO.
+            "P_MCQ": pd.DataFrame({"SEQN": ["5"], "MCQ300C": [1.0]}),
+        }
+
+    def test_raise_names_cycle_tables_and_cause(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            build_cross_cycle_participant_table(
+                cycles=["2017-2018", "2017-2020"],
+                source_families=["DEMO", "MCQ"],
+                table_loader=self._tables(),
+            )
+
+        message = str(caught.exception)
+        self.assertIn("Could not merge tables P_DEMO, P_MCQ", message)
+        self.assertIn("2017-March 2020 pre-pandemic", message)
+        self.assertIn("SEQN", message)
+
+    def test_raise_names_columns_whose_new_name_is_taken(self) -> None:
+        tables = {
+            "P_MCQ": pd.DataFrame(
+                {"SEQN": [1.0], "RHD018": [1.0], "RHD018__RHQ": [2.0]}
+            ),
+            "P_RHQ": pd.DataFrame({"SEQN": [1.0], "RHD018": [3.0]}),
+        }
+        with self.assertRaisesRegex(
+            ValueError,
+            r"P_MCQ, P_RHQ for cycle 2017-March 2020 pre-pandemic: .*"
+            r"'RHD018' of table P_RHQ .*'RHD018__RHQ' of table P_MCQ",
+        ):
+            build_cross_cycle_participant_table(
+                cycles=["2017-2020"],
+                source_families=["MCQ", "RHQ"],
+                table_loader=tables,
+            )
+
+    def test_ignore_records_diagnostics_and_drops_the_cycle(self) -> None:
+        result = build_cross_cycle_participant_table(
+            cycles=["2017-2018", "2017-2020"],
+            source_families=["DEMO", "MCQ"],
+            table_loader=self._tables(),
+            errors="ignore",
+        )
+
+        self.assertEqual(
+            result.data["nhanes_cycle_id"].unique().tolist(), ["2017-2018"]
+        )
+        self.assertEqual(result.sources["table"].tolist(), ["DEMO_J", "MCQ_J"])
+        failed = result.diagnostics.query("status == 'merge_error'")
+        self.assertEqual(failed["source_table"].tolist(), ["P_DEMO", "P_MCQ"])
+        self.assertEqual(set(failed["stage"]), {"merge"})
+        self.assertEqual(set(failed["action"]), {"skipped"})
+        self.assertIn("Could not merge tables P_DEMO, P_MCQ", failed["message"].iloc[0])
+        loaded = result.diagnostics.query(
+            "cycle_id == 'prepandemic-2017-2020' and status == 'loaded'"
+        )
+        self.assertEqual(len(loaded), 2)
+
+    def test_merge_diagnostics_report_mapping_required(self) -> None:
+        tables = {
+            "P_DEMO": pd.DataFrame({"SEQN": [1.0], "RIDAGEYR": [40]}),
+            "P_GHB": pd.DataFrame({"SEQN": [1.0], "LBXGH": [5.5]}),
+        }
+        result = build_cross_cycle_participant_table(
+            [
+                SourceTableMapping("DEMO", "2017-2020"),
+                SourceTableMapping("GHB", "2017-2020", required=False),
+            ],
+            table_loader=tables,
+        )
+
+        merged = result.diagnostics.query("stage == 'merge'").set_index(
+            "source_table"
+        )
+        self.assertEqual(merged["required"].to_dict(), {"P_DEMO": True, "P_GHB": False})
 
 
 def _bp_tables() -> dict[str, pd.DataFrame]:

@@ -7,6 +7,12 @@
 - `codebook()` and `parse_codebook_html` no longer turn a CDC page's title
   heading (for example "Smoking - Cigarette Use (P_SMQ)") into a bogus first
   variable such as `Smoking` or `alpha`; only anchored variable sections count.
+- Builds with a variable shared by four or more tables of a cycle (such as a
+  lab subsample weight) no longer fail with a pandas `MergeError`, and a third
+  copy no longer keeps the bare name.
+- A failed within-cycle merge now follows `errors`: `"raise"` names the cycle
+  and tables, `"ignore"` records `merge_error` diagnostics and drops that
+  cycle. Merge diagnostics report the mapping's `required` flag.
 
 ### Changed
 
@@ -18,6 +24,12 @@
   labels, and those suffixes now raise a `ValueError` that names the cycle to
   use instead. `normalize_cycle` and `cycle_for_year` raise `TypeError` for
   booleans and a clear `ValueError` for non-ASCII digits and fractional years.
+- A variable found in two tables of one cycle (for example `RHD018` in `MCQ`
+  and `RHQ`) is now kept once per table as `NAME__FAMILY` (`RHD018__MCQ`) in
+  cross-cycle builds and as `NAME__TABLE` in `build_participant_table`,
+  instead of pandas' `NAME_x`/`NAME_y`. A `SharedColumnWarning` and the merge
+  diagnostics name the renames. Builds without shared variables are
+  unchanged.
 
 ## 0.2.0 (2026-12-12)
 

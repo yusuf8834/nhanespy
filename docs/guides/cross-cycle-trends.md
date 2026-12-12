@@ -15,11 +15,52 @@ cycles. It returns a `CrossCycleBuildResult` with:
 
 - `data`: the combined participant table
 - `diagnostics`: one row per table and stage (`load`, `merge`) with a
-  `status` such as `loaded`, `merged`, `load_error`, `key_error`, or
-  `table_unavailable`, and an `action` such as `loaded` or `skipped`
-- `sources`: provenance for every table that was loaded, including the
-  `columns` of `data` it contributed
+  `status` such as `loaded`, `merged`, `load_error`, `key_error`,
+  `merge_error`, or `table_unavailable`, and an `action` such as `loaded` or
+  `skipped`
+- `sources`: provenance for every table that was loaded and merged,
+  including the `columns` of `data` it contributed and their
+  `source_columns` names in the table
 - `mappings`: the table mappings the build used
+
+### Variables found in two tables of one cycle
+
+A few variables appear in more than one table of the same cycle. Among the
+common questionnaire and exam families, `RHD018` (month of first menstrual
+period) is in both `MCQ` and `RHQ` in 2017-2018 and 2017-March 2020. Among
+laboratory tables, subsample weights (`WTSAPRP`, `WTSAFPRP`), urinary
+creatinine (`URXUCR`), and fasting times (`PHAFSTHR`, `PHAFSTMN`) are
+repeated in several tables. The builder keeps every copy and names it
+`NAME__FAMILY`:
+
+```python
+result = build_cross_cycle_participant_table(
+    cycles=["2017-2020"],
+    source_families=["DEMO", "MCQ", "RHQ"],
+)
+# SharedColumnWarning: Variable(s) found in more than one table of a cycle
+# were kept once per table as NAME__FAMILY: RHD018 (MCQ, RHQ). ...
+result.data[["RHD018__MCQ", "RHD018__RHQ"]]
+```
+
+The copies are not compared or combined. Weight and creatinine copies are
+usually identical, but the two `RHD018` copies are filled for different
+participants, so dropping either one would lose data. If the copies mean the
+same thing, combine them yourself, for example
+`data["RHD018__RHQ"].combine_first(data["RHD018__MCQ"])`. A variable renamed
+in one cycle is renamed in every cycle of the build, so each family's copy
+keeps one column across cycles. The `merge` diagnostics rows list the
+renames in `message`, and `sources` maps each renamed column back to its
+name in the table (`source_columns`), which
+`apply_special_codes_by_source` uses to clean each copy with its own table's
+codebook. NHANESPy 0.2.0 and earlier named the copies `RHD018_x` and
+`RHD018_y`.
+
+If a cycle's tables cannot be merged (for example `SEQN` is numeric in one
+table and text in another), `errors="raise"` (the default) raises a
+`ValueError` naming the cycle and the tables. With `errors="ignore"`, that
+cycle is left out of `data` and `sources`, and each of its tables gets a
+`merge` diagnostics row with status `merge_error` and action `skipped`.
 
 ### Example: blood pressure across a device change
 

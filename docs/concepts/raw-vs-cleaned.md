@@ -102,7 +102,8 @@ report.groupby(["cycle_id", "table"])["converted_count"].sum()
 - Values stay numeric. The participant key and the cycle columns are never
   changed, and real categories such as `RIDRETH3 == 7` stay.
 - When two tables of one cycle share a variable, the merge stores it as
-  `NAME_x` and `NAME_y`. `sources["source_columns"]` records the name each
+  one column per table, `NAME__FAMILY` (for example `RHD018__MCQ` and
+  `RHD018__RHQ`). `sources["source_columns"]` records the name each
   data column has in its table, and each copy is cleaned with its own
   table's codebook. The report shows
   `variable` (the data column) and `source_variable` (the name in the table).

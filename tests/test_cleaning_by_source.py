@@ -13,7 +13,11 @@ import pandas as pd
 
 from nhanespy.cleaning import apply_special_codes_by_source
 from nhanespy.cycles import select_cycles
-from nhanespy.dataset import CrossCycleBuildResult, build_cross_cycle_participant_table
+from nhanespy.dataset import (
+    CrossCycleBuildResult,
+    SharedColumnWarning,
+    build_cross_cycle_participant_table,
+)
 from nhanespy.mapping import SourceTableMapping
 from nhanespy.metadata import MetadataNotFoundError, parse_codebook_html
 
@@ -84,7 +88,10 @@ def build_result() -> CrossCycleBuildResult:
         SourceTableMapping(source_family="MCQ", cycle="2017-2020"),
         SourceTableMapping(source_family="RHQ", cycle="2017-2020"),
     ]
-    return build_cross_cycle_participant_table(mappings, table_loader=tables)
+    with warnings.catch_warnings():
+        # RHD018 is in P_MCQ and P_RHQ on purpose.
+        warnings.simplefilter("ignore", SharedColumnWarning)
+        return build_cross_cycle_participant_table(mappings, table_loader=tables)
 
 
 def by_seqn(frame: pd.DataFrame, column: str) -> dict[float, object]:
@@ -120,9 +127,9 @@ class ApplySpecialCodesBySourceTests(unittest.TestCase):
         # Real categories stay.
         self.assertEqual(by_seqn(cleaned, "RIDRETH3")[9.0], 7.0)
         self.assertEqual(by_seqn(cleaned, "RIDAGEYR")[9.0], 80.0)
-        # Merge-suffixed columns are cleaned with their own table's codebook.
-        self.assertEqual(by_seqn(cleaned, "RHD018_x")[11.0], None)
-        self.assertEqual(by_seqn(cleaned, "RHD018_y")[11.0], None)
+        # Each table's copy of a shared variable uses its own table's codebook.
+        self.assertEqual(by_seqn(cleaned, "RHD018__MCQ")[11.0], None)
+        self.assertEqual(by_seqn(cleaned, "RHD018__RHQ")[11.0], None)
 
     def test_values_stay_numeric_and_provenance_columns_are_untouched(self) -> None:
         result = build_result()
@@ -162,7 +169,7 @@ class ApplySpecialCodesBySourceTests(unittest.TestCase):
         self.assertEqual(rows[("2015-2016", "MCQ_I", "MCQ300C")]["converted_count"], 1)
         # missing_after counts the cycle's rows only (one NaN + one code).
         self.assertEqual(rows[("2015-2016", "MCQ_I", "MCQ300C")]["missing_after"], 2)
-        suffixed = rows[("prepandemic-2017-2020", "P_RHQ", "RHD018_y")]
+        suffixed = rows[("prepandemic-2017-2020", "P_RHQ", "RHD018__RHQ")]
         self.assertEqual(suffixed["source_variable"], "RHD018")
         self.assertEqual(suffixed["converted_count"], 1)
         self.assertNotIn("RIDRETH3", set(report["variable"]))
@@ -199,7 +206,7 @@ class ApplySpecialCodesBySourceTests(unittest.TestCase):
             result.data, sources, codebooks=fixture_codebooks()
         )
 
-        self.assertEqual(by_seqn(cleaned, "RHD018_y")[11.0], None)
+        self.assertEqual(by_seqn(cleaned, "RHD018__RHQ")[11.0], None)
         self.assertEqual(by_seqn(cleaned, "MCQ206")[7.0], None)
 
     def test_cycle_label_column_also_identifies_rows(self) -> None:

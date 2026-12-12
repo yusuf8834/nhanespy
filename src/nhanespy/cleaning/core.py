@@ -670,10 +670,11 @@ def apply_special_codes_by_source(
         A cleaned copy of the data, optionally with a report holding one row
         per cycle, table, variable, and action: ``cycle_id``, ``table``,
         ``variable`` (the column in ``data``), ``source_variable`` (its name
-        in the table, which differs only for merge-suffixed columns such as
-        ``RHD018_x``), and the :func:`apply_special_codes` report columns
-        ``action``, ``source``, ``codes``, ``meaning``, ``converted_count``,
-        and ``missing_after`` (counted within that cycle's rows).
+        in the table, which differs only for a variable shared by two tables
+        of a cycle, such as ``RHD018__MCQ``), and the
+        :func:`apply_special_codes` report columns ``action``, ``source``,
+        ``codes``, ``meaning``, ``converted_count``, and ``missing_after``
+        (counted within that cycle's rows).
 
     Raises
     ------
