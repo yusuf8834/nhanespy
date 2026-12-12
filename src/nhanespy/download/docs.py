@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
@@ -278,7 +278,7 @@ def cache_html_document(
             with opener(normalized_url, resolved_timeout) as response:
                 payload = response.read()
                 status_code = _response_status(response)
-            fetched_at = datetime.now(UTC).isoformat()
+            fetched_at = datetime.now(timezone.utc).isoformat()
             cache_path.write_bytes(payload)
             record = CachedHtmlDocument(
                 source_url=normalized_url,

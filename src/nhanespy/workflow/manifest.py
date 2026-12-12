@@ -11,7 +11,7 @@ import json
 import platform
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
@@ -62,7 +62,7 @@ def build_run_manifest(
         JSON-serializable run manifest.
     """
 
-    created = datetime.now(UTC)
+    created = datetime.now(timezone.utc)
     created_at = created.isoformat(timespec="seconds")
     timestamp_id = created.strftime("%Y%m%dT%H%M%SZ")
     generated_run_id = (

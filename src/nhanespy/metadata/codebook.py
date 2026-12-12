@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Protocol
@@ -665,7 +665,7 @@ def build_metadata_bundle(
         :func:`nhanespy.metadata.catalog_from_json`.
     """
 
-    timestamp = generated_at or datetime.now(UTC).isoformat()
+    timestamp = generated_at or datetime.now(timezone.utc).isoformat()
     bundle: dict[str, Any] = {
         "source_snapshots": [
             {
