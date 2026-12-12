@@ -43,11 +43,13 @@ from .options import (
     reset_options,
     set_options,
 )
+from .weights import add_pooled_weight
 
 __all__ = [
     "__version__",
     "NHANESPyOptions",
     "SpecialCodeRule",
+    "add_pooled_weight",
     "apply_missing_codes",
     "apply_special_codes",
     "build_dataset",
