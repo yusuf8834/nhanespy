@@ -30,5 +30,5 @@ CI runs these on every push to `main` and every PR.
 Tagged `vX.Y.Z`. For reproducible analyses, install a tag:
 
 ```bash
-python -m pip install "git+https://github.com/yusuf8834/nhanespy.git@v0.2.0"
+python -m pip install "git+https://github.com/yusuf8834/nhanespy.git@v0.3.0"
 ```

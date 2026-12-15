@@ -26,7 +26,7 @@ Start with:
 
 ## Development Status
 
-NHANESPy is a beta package (v0.2.0): the public API is usable but may still
+NHANESPy is a beta package (v0.3.0): the public API is usable but may still
 change before 1.0. Implemented capabilities include raw public table access by
 name, CDC manifest/codebook parsing with cache-backed downloads, metadata
 search, label translation and special-code cleaning, table-key join diagnostics

@@ -17,7 +17,7 @@ class PackageSmokeTests(unittest.TestCase):
     """Verify the initial package can be imported and introspected."""
 
     def test_version_is_exposed(self) -> None:
-        self.assertEqual(nhanespy.__version__, "0.2.0")
+        self.assertEqual(nhanespy.__version__, "0.3.0")
         self.assertEqual(nhanespy.get_version(), nhanespy.__version__)
 
     def test_public_api_exports_version_helper(self) -> None:

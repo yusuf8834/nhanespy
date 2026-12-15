@@ -115,7 +115,7 @@ class RunManifestTests(WorkflowTempDirMixin, unittest.TestCase):
         self.assertEqual(payload["name"], "example-source-manifest")
         self.assertEqual(payload["status"], "completed")
         self.assertEqual(payload["sources"][0]["table"], "P_DEMO")
-        self.assertEqual(payload["software"]["nhanespy"], "0.2.0")
+        self.assertEqual(payload["software"]["nhanespy"], "0.3.0")
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["config_paths"], ["config/study.yaml"])
         self.assertEqual(payload["output_paths"], ["outputs/source_tables.csv"])
