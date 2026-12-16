@@ -63,20 +63,25 @@ class PublicVariable:
     use_constraints: str | None = None
 
 
+# Tables whose CDC path year is not the one their name implies. RXQ_DRUG is the
+# 1988-2020 drug lexicon, stored under 1988.
+_TABLE_PATH_YEARS = {"RXQ_DRUG": "1988"}
+
+
 class _HtmlTableParser(HTMLParser):
-    """Collect plain-text cell values from HTML tables."""
+    """Collect (text, first link target) pairs for the cells of HTML tables."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.tables: list[list[list[str]]] = []
-        self._active_table: list[list[str]] | None = None
-        self._active_row: list[str] | None = None
+        self.tables: list[list[list[tuple[str, str]]]] = []
+        self._active_table: list[list[tuple[str, str]]] | None = None
+        self._active_row: list[tuple[str, str]] | None = None
         self._active_cell: list[str] | None = None
+        self._active_href = ""
 
     def handle_starttag(
         self, tag: str, attrs: list[tuple[str, str | None]]
     ) -> None:
-        del attrs
         tag = tag.lower()
         if tag == "table" and self._active_table is None:
             self._active_table = []
@@ -84,6 +89,9 @@ class _HtmlTableParser(HTMLParser):
             self._active_row = []
         elif tag in {"td", "th"} and self._active_row is not None:
             self._active_cell = []
+            self._active_href = ""
+        elif tag == "a" and self._active_cell is not None and not self._active_href:
+            self._active_href = (dict(attrs).get("href") or "").strip()
 
     def handle_data(self, data: str) -> None:
         if self._active_cell is not None:
@@ -93,11 +101,13 @@ class _HtmlTableParser(HTMLParser):
         tag = tag.lower()
         if tag in {"td", "th"} and self._active_cell is not None:
             assert self._active_row is not None
-            self._active_row.append(_clean_cell("".join(self._active_cell)))
+            self._active_row.append(
+                (_clean_cell("".join(self._active_cell)), self._active_href)
+            )
             self._active_cell = None
         elif tag == "tr" and self._active_row is not None:
             assert self._active_table is not None
-            if any(self._active_row):
+            if any(text for text, _ in self._active_row):
                 self._active_table.append(self._active_row)
             self._active_row = None
         elif tag == "table" and self._active_table is not None:
@@ -116,9 +126,14 @@ def normalize_table_name(table_name: str) -> str:
 
 
 def survey_year_for_table(table_name: str) -> str:
-    """Infer the CDC start year or special collection from a table name."""
+    """Infer the CDC path year or special collection from a table name.
 
-    return str(cycle_for_table(table_name).data_path_year)
+    This is the start year of the table's cycle, except for ``RXQ_DRUG``,
+    which covers 1988-2020 and is stored under ``"1988"``.
+    """
+
+    override = _TABLE_PATH_YEARS.get(normalize_table_name(table_name))
+    return override or str(cycle_for_table(table_name).data_path_year)
 
 
 def table_file_url(table_name: str, *, base_url: str | None = None) -> str:
@@ -159,6 +174,11 @@ def table(
     literal ``0.0``. When cache,
     timeout, retry, or source-base arguments are omitted, package options are
     used; explicit arguments override package options.
+
+    A few accelerometer and spirometry tables (``PAXRAW_*``, ``PAX80_*``,
+    ``PAXLUX_*``, ``PAXMIN_*``, ``SPXRAW_*``) are published as ZIP archives,
+    folders of ZIP files, or multi-gigabyte XPT files. They are not loaded; the
+    :class:`~nhanespy.download.NHANESDownloadError` says where CDC keeps them.
     """
 
     return load_xpt_from_url(
@@ -289,19 +309,52 @@ def variable_manifest_url(component: str) -> str:
 
 
 def parse_public_table_manifest(html: str) -> tuple[PublicTable, ...]:
-    """Parse CDC public table manifest HTML into records."""
+    """Parse CDC public table manifest HTML into records.
+
+    Parameters
+    ----------
+    html
+        HTML of CDC's all-components listing or of one component's listing.
+
+    Returns
+    -------
+    tuple of PublicTable
+        One record per listed table.
+
+    Notes
+    -----
+    ``data_url`` and ``doc_url`` come from the links in the listing, so
+    ``data_url`` is not always an XPT file: ``PAXRAW_*`` and ``SPXRAW_*`` are
+    ZIP archives, and ``PAX80_*`` and ``PAXLUX_*`` are folders on
+    ``ftp.cdc.gov``. A URL built from the table name is used when a row has no
+    link (withdrawn tables) or links to a redirect page instead of the file
+    (``VID_*``), and when the link differs from it only in letter case, so
+    that it stays equal to :func:`table_file_url`.
+
+    ``description`` is only available in the component listings; the
+    all-components listing has no such column.
+
+    "All Years" rows are skipped. They name no table: each one points to a web
+    page about a group of files (DNA methylation biomarkers, 1999-2006 DXA,
+    and the oral microbiome).
+    """
 
     records: list[PublicTable] = []
     for row in _records_from_html(html):
-        table_name = _first(row, "docfile", "datafilename", "table")
+        if "docfile" in row:
+            # Component listings put the table's title under "Data File Name".
+            table_name = _first(row, "docfile")
+            data_value = _first(row, "datafile", "dataurl")
+            title = _first(row, "datafilename")
+        else:
+            table_name = _first(row, "datafilename", "table")
+            data_value = _first(row, "datafile", "dataurl", "datafilename")
+            title = ""
         table_name = _extract_table_name(table_name)
-        if not table_name:
+        if not re.fullmatch(r"[A-Z0-9_]+", table_name):
             continue
-        data_value = _first(row, "datafile", "dataurl", "datafilename")
         status = _table_status(row, data_value)
-        data_url = _manifest_url_or_none(data_value)
-        description = _first(row, "datafiledescription", "description")
-        doc_url = _manifest_url_or_none(_first(row, "docurl"))
+        description = _first(row, "datafiledescription", "description") or title
         records.append(
             PublicTable(
                 table=table_name,
@@ -311,9 +364,16 @@ def parse_public_table_manifest(html: str) -> tuple[PublicTable, ...]:
                 data_url=(
                     None
                     if status == "restricted"
-                    else data_url or _fallback_url(table_name, ".XPT")
+                    else _listed_url(
+                        table_name, ".XPT", _first(row, "datafile:href"), data_value
+                    )
                 ),
-                doc_url=doc_url or _fallback_url(table_name, ".htm"),
+                doc_url=_listed_url(
+                    table_name,
+                    ".htm",
+                    _first(row, "docfile:href"),
+                    _first(row, "docurl"),
+                ),
                 date_published=_first(row, "datepublished") or None,
                 use_constraints=_first(row, "useconstraints") or None,
                 status=status,
@@ -402,7 +462,9 @@ def list_public_tables(
     This covers the table-listing portion of R
     ``nhanesA::nhanesTables``/``nhanesManifest``. NHANESPy returns structured
     :class:`PublicTable` records by default; set ``names_only=True`` for the R
-    ``namesonly``-style tuple of table names.
+    ``namesonly``-style tuple of table names. CDC's all-components listing has
+    no descriptions, so ``description`` is only filled in when ``component`` is
+    given.
     """
 
     start_year, stop_year = _validate_year_range(year_start, year_stop)
@@ -580,25 +642,33 @@ def search_public_tables(
     This is the Python counterpart to R ``nhanesSearchTableNames``. Matching is
     performed against table names and descriptions; use ``names_only=True`` for
     a tuple of matching table names.
+
+    Only CDC's component listings have descriptions, so a search without
+    ``component`` reads all five of them (five requests the first time, then
+    the cache) and returns matches grouped by component.
     """
 
     needle = pattern if not ignore_case else pattern.casefold()
-    tables = list_public_tables(
-        component=component,
-        year_start=year_start,
-        year_stop=year_stop,
-        cache_dir=cache_dir,
-        overwrite=overwrite,
-        include_restricted=include_restricted,
-        include_withdrawn=include_withdrawn,
-        source_base_url=source_base_url,
-        timeout=timeout,
-        retries=retries,
-        opener=opener,
-    )
+    tables = [
+        record
+        for component_name in _component_names(component)
+        for record in list_public_tables(
+            component=component_name,
+            year_start=year_start,
+            year_stop=year_stop,
+            cache_dir=cache_dir,
+            overwrite=overwrite,
+            include_restricted=include_restricted,
+            include_withdrawn=include_withdrawn,
+            source_base_url=source_base_url,
+            timeout=timeout,
+            retries=retries,
+            opener=opener,
+        )
+    ]
     matches = tuple(
         record
-        for record in tables
+        for record in dict.fromkeys(tables)
         if needle
         in _search_text(record.table, record.description, ignore_case=ignore_case)
     )
@@ -630,13 +700,8 @@ def list_public_variables(
 
     start_year, stop_year = _validate_year_range(year_start, year_stop)
 
-    components = (
-        (_normalize_component(component),)
-        if component is not None
-        else tuple(dict.fromkeys(COMPONENT_ALIASES.values()))
-    )
     records: list[PublicVariable] = []
-    for component_name in components:
+    for component_name in _component_names(component):
         html = _cached_manifest_text(
             variable_manifest_url(component_name),
             cache_dir=cache_dir,
@@ -836,24 +901,35 @@ def _cached_manifest_text(
 
 
 def _records_from_html(html: str) -> tuple[dict[str, str], ...]:
+    """Return table rows as dicts of cell text keyed by normalized header.
+
+    The link target of a cell is stored under ``"<header>:href"``.
+    """
+
     parser = _HtmlTableParser()
     parser.feed(html)
     records: list[dict[str, str]] = []
     for table_rows in parser.tables:
         if len(table_rows) < 2:
             continue
-        headers = [_normalize_header(cell) for cell in table_rows[0]]
+        headers = [_normalize_header(text) for text, _ in table_rows[0]]
         if not any(headers):
             continue
         for cells in table_rows[1:]:
-            row = {
-                header: cells[index]
-                for index, header in enumerate(headers)
-                if header and index < len(cells)
-            }
+            row: dict[str, str] = {}
+            for header, (text, href) in zip(headers, cells, strict=False):
+                if header:
+                    row[header] = text
+                    row[f"{header}:href"] = href
             if row:
                 records.append(row)
     return tuple(records)
+
+
+def _component_names(component: str | None) -> tuple[str, ...]:
+    if component is not None:
+        return (_normalize_component(component),)
+    return tuple(dict.fromkeys(COMPONENT_ALIASES.values()))
 
 
 def _normalize_component(component: str) -> str:
@@ -1061,6 +1137,20 @@ def _manifest_url_or_none(value: str) -> str | None:
     if value.startswith(("http://", "https://", "/Nchs/", "/nchs/")):
         return normalize_nhanes_url(value)
     return None
+
+
+def _listed_url(table_name: str, extension: str, *values: str) -> str | None:
+    """Return the first listed URL, or the one built from the table name."""
+
+    guessed = _fallback_url(table_name, extension)
+    listed = next(filter(None, map(_manifest_url_or_none, values)), None)
+    if listed is None:
+        return guessed
+    # CDC writes ".xpt" where table_file_url writes ".XPT". Cache paths are
+    # hashed from the URL, so keep one spelling for the same file.
+    if guessed is not None and listed.casefold() == guessed.casefold():
+        return guessed
+    return listed
 
 
 def _fallback_url(table_name: str, extension: str) -> str | None:

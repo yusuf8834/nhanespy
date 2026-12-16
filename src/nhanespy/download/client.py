@@ -123,6 +123,64 @@ def _finish_failed_attempt(exc: BaseException) -> bool:
     )
 
 
+_PUBLIC_DATA = "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public"
+_ZIP = "a ZIP archive"
+_ZIP_FOLDER = "a folder of thousands of ZIP files"
+
+# Public tables without an XPT file at the usual address: what CDC publishes
+# instead, and where (from the links in CDC's public data listing).
+_SPECIAL_DATA_FILES = {
+    "PAXRAW_C": (_ZIP, f"{_PUBLIC_DATA}/2003/DataFiles/PAXRAW_C.zip"),
+    "PAXRAW_D": (_ZIP, f"{_PUBLIC_DATA}/2005/DataFiles/PAXRAW_D.zip"),
+    "SPXRAW_E": (_ZIP, f"{_PUBLIC_DATA}/2007/DataFiles/SPXRAW_E.zip"),
+    "SPXRAW_F": (_ZIP, f"{_PUBLIC_DATA}/2009/DataFiles/SPXRAW_F.zip"),
+    "SPXRAW_G": (_ZIP, f"{_PUBLIC_DATA}/2011/DataFiles/SPXRAW_G.zip"),
+    "PAX80_G": (_ZIP_FOLDER, "https://ftp.cdc.gov/pub/pax_g"),
+    "PAX80_H": (_ZIP_FOLDER, "https://ftp.cdc.gov/pub/pax_h"),
+    "PAXLUX_G": (_ZIP_FOLDER, "https://ftp.cdc.gov/pub/paxlux_g"),
+    "PAXLUX_H": (_ZIP_FOLDER, "https://ftp.cdc.gov/pub/paxlux_h"),
+    "PAXMIN_G": (
+        "an XPT file of 7.6 GB outside the usual data folder",
+        "https://ftp.cdc.gov/pub/NHANES/LargeDataFiles/PAXMIN_G.xpt",
+    ),
+    "PAXMIN_H": (
+        "an XPT file of 8.7 GB outside the usual data folder",
+        "https://ftp.cdc.gov/pub/NHANES/LargeDataFiles/PAXMIN_H.xpt",
+    ),
+}
+
+
+def _reject_unloadable_url(url: str) -> None:
+    """Raise if ``url`` is a ZIP archive, an FTP folder, or a huge XPT file.
+
+    Huge files are recognized by CDC's ``LargeDataFiles`` folder, not by table
+    name, so files CDC adds there later are refused too. Downloads are read
+    into memory as a whole, which these files would exhaust.
+    """
+
+    parsed = urlparse(url)
+    path = PurePosixPath(parsed.path)
+    suffix = path.suffix.casefold()
+    on_ftp_host = parsed.hostname == "ftp.cdc.gov"
+    if suffix == ".zip":
+        problem = f"{_ZIP}, not an XPT file, so NHANESPy cannot load it"
+    elif on_ftp_host and suffix != ".xpt":
+        problem = (
+            "a folder on CDC's FTP host, not an XPT file, so NHANESPy cannot load it"
+        )
+    elif on_ftp_host and "/largedatafiles/" in parsed.path.casefold():
+        what, _ = _SPECIAL_DATA_FILES.get(
+            path.stem.upper(), ("a multi-gigabyte XPT file", url)
+        )
+        problem = f"{what}, too large for NHANESPy to load into memory"
+    else:
+        return
+    raise NHANESDownloadError(
+        f"{url} is {problem}. "
+        "Download it from that address yourself"
+    )
+
+
 def _download_error_message(what: str, url: str, error: BaseException | None) -> str:
     """Describe a failed download, with the HTTP status when there is one."""
 
@@ -131,6 +189,13 @@ def _download_error_message(what: str, url: str, error: BaseException | None) ->
         return message
     message = f"{message} (HTTP {error.code} {error.reason})"
     source = PurePosixPath(urlparse(url).path)
+    special = _SPECIAL_DATA_FILES.get(source.stem.upper())
+    if error.code == 404 and source.suffix.casefold() == ".xpt" and special:
+        what_cdc_has, where = special
+        return (
+            f"{message}. CDC publishes {source.stem} as {what_cdc_has}, which "
+            f"NHANESPy does not load by table name. Download it from {where}"
+        )
     # Listing pages (.aspx) are not tables, so the hint would be wrong there.
     if error.code == 404 and source.suffix.casefold() in {".xpt", ".htm"}:
         message = (
@@ -181,10 +246,13 @@ def download_xpt_file(
     Raises
     ------
     NHANESDownloadError
-        If all download attempts fail.
+        If all download attempts fail, or if the URL is a ZIP archive, a
+        folder on ``ftp.cdc.gov``, or a multi-gigabyte file in CDC's
+        ``LargeDataFiles`` folder there (nothing is downloaded then).
     """
 
     normalized_url = normalize_nhanes_url(url)
+    _reject_unloadable_url(normalized_url)
     resolved_cache_dir = resolve_cache_dir(cache_dir)
     resolved_timeout = resolve_timeout(timeout)
     resolved_retries = resolve_retries(retries)

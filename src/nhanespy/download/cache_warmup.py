@@ -11,7 +11,7 @@ import pandas as pd
 from nhanespy.cache import cached_xpt_path
 from nhanespy.cycles import normalize_cycle, table_name_for_cycle
 
-from .client import download_xpt_file
+from .client import _reject_unloadable_url, download_xpt_file
 from .tables import (
     PublicTable,
     cycle_for_table,
@@ -265,6 +265,7 @@ def _plan_row(
             status = str(evidence_status)
             action = "none"
         else:
+            _reject_unloadable_url(str(url))
             status = "cached" if cache_path.exists() else "planned"
             action = "skipped" if status == "cached" else "download"
         return {

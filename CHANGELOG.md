@@ -12,6 +12,12 @@
   available mapping whose source table belongs to another cycle, such as
   `P_DEMO` mapped to 2017-2018. Its rows used to be labelled with the wrong
   cycle. A bare table name such as `DEMO` mapped to a later cycle warns.
+- `search_public_tables` without `component` reads CDC's five component
+  listings (five cached requests instead of one), because only those have
+  descriptions. Matches are grouped by component.
+- `download_xpt_file` and `cache_warmup_plan` reject ZIP archives,
+  `ftp.cdc.gov` folders, and the multi-gigabyte files in CDC's
+  `LargeDataFiles` folder (`PAXMIN_*`) instead of downloading them.
 
 ### Fixed
 
@@ -28,6 +34,16 @@
   `pd.NA` in numeric columns of object dtype.
 - `build_tabular_pipeline` accepts `string` or text `category` columns together
   with `Int64` or `boolean` ones, as `DataFrame.convert_dtypes` returns.
+- `nh.table("RXQ_DRUG")` and `nh.codebook("RXQ_DRUG")` use CDC's 1988 path
+  instead of a 1999 path that does not exist.
+- Public table manifests take `data_url` and `doc_url` from the links in CDC's
+  listing. This corrects `PAXRAW_*`, `SPXRAW_*`, `PAX80_*`, `PAXLUX_*`,
+  `PAXMIN_*`, and `RXQ_DRUG`. Loading one of these tables by name, other than
+  `RXQ_DRUG`, now fails with an error that says what CDC publishes and where.
+- Component manifests fill in `description`, so
+  `search_public_tables("food security")` finds the `FSQ` tables.
+- Public table manifests skip the three "All Years" rows, which are links to
+  web pages and used to appear as a table named `ALL YEARS`.
 
 ## 0.4.0 (2026-12-16)
 
