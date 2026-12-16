@@ -242,6 +242,24 @@ class MissingCodeTests(unittest.TestCase):
         self.assertEqual(result["TESTMISS"].isna().tolist(), [False, True, True])
         self.assertEqual(result["OTHER"].tolist(), [7, 9, 1])
 
+    def test_apply_missing_codes_keeps_numeric_dtypes(self) -> None:
+        catalog = catalog_with_missing_codes()
+        for values, dtype, expected in (
+            ([1, 7, 9], "int64", "float64"),
+            ([1, 2, 3], "int64", "int64"),
+            ([1.0, 7.0, None], "float64", "float64"),
+            ([1, 7, 9], "Int64", "Int64"),
+        ):
+            with self.subTest(values=values, dtype=dtype):
+                frame = pd.DataFrame({"TESTMISS": pd.Series(values, dtype=dtype)})
+
+                result = apply_missing_codes(frame, catalog=catalog)
+
+                self.assertEqual(str(result["TESTMISS"].dtype), expected)
+                pd.testing.assert_frame_equal(
+                    result, apply_special_codes(frame, catalog=catalog)
+                )
+
     def test_apply_missing_codes_preserves_shape(self) -> None:
         frame = pd.DataFrame({"TESTMISS": [7, 9], "OTHER": [1, 2]})
 

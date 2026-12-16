@@ -410,6 +410,33 @@ class ManifestCacheApiTests(unittest.TestCase):
         self.assertEqual(names, ("BMX_J",))
         self.assertEqual(no_matches, ())
 
+    def test_year_filter_without_listed_years_uses_cycle_definitions(self) -> None:
+        html = (
+            "<table><tr><th>Doc File</th><th>Data File</th></tr>"
+            + "".join(
+                f"<tr><td>{name} Doc</td><td>{name} Data</td></tr>"
+                for name in ("DEMO_J", "DEMO_L", "P_DEMO", "Y_DEMO")
+            )
+            + "</table>"
+        ).encode()
+        for year, expected in (
+            (2012, ("Y_DEMO",)),
+            (2018, ("DEMO_J", "P_DEMO")),
+            (2020, ("P_DEMO",)),
+            (2023, ("DEMO_L",)),
+            (2024, ()),
+        ):
+            with self.subTest(year=year), workspace_temp_dir() as tmp:
+                names = list_public_tables(
+                    year_start=year,
+                    year_stop=year,
+                    names_only=True,
+                    cache_dir=tmp,
+                    opener=Mock(return_value=FakeResponse(html)),
+                )
+
+                self.assertEqual(names, expected)
+
     def test_list_public_tables_supports_component_prefix_and_names_only(
         self,
     ) -> None:

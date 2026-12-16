@@ -16,6 +16,9 @@ from nhanespy.metadata.catalog import MetadataNotFoundError
 from nhanespy.metadata.codebook import (
     ParsedCodebookTable,
     ParsedCodebookVariable,
+    _code_row_description,
+    _code_row_value,
+    _coerce_code,
     _has_range_of_values,
     _special_code_action,
 )
@@ -953,7 +956,10 @@ def apply_missing_codes(
     Returns
     -------
     pandas.DataFrame
-        Cleaned DataFrame.
+        Cleaned DataFrame. Columns stay numeric, as in
+        :func:`apply_special_codes`: an integer column in which a code was
+        found becomes ``float64`` with ``NaN``, and nullable columns such as
+        ``Int64`` keep their dtype.
 
     Raises
     ------
@@ -973,9 +979,8 @@ def apply_missing_codes(
         function="apply_missing_codes()",
     ):
         if variable.missing_codes:
-            target[column] = target[column].replace(
-                list(variable.missing_codes),
-                pd.NA,
+            target[column] = target[column].mask(
+                target[column].isin(list(variable.missing_codes))
             )
     return target
 
@@ -1288,15 +1293,15 @@ def _translation_rows(
             continue
         numeric = _has_range_of_values(item.code_rows)
         for code_row in item.code_rows:
-            code = _codebook_row_value(code_row)
-            label = _codebook_row_description(code_row)
+            code = _code_row_value(code_row)
+            label = _code_row_description(code_row)
             if code is None or label is None:
                 continue
             action = _special_code_action(label, numeric=numeric)
             rows.append(
                 {
                     "variable": name,
-                    "code": _coerce_translation_code(code),
+                    "code": _coerce_code(code),
                     "label": label,
                     "is_missing": action is not None,
                     "action": action,
@@ -1311,29 +1316,6 @@ def _codebook_variables(
     if isinstance(source, ParsedCodebookTable):
         return source.variables
     return (source,)
-
-
-def _codebook_row_value(row: Mapping[str, str]) -> str | None:
-    return row.get("Code or Value") or row.get("Code.or.Value") or row.get("Code")
-
-
-def _codebook_row_description(row: Mapping[str, str]) -> str | None:
-    return (
-        row.get("Value Description")
-        or row.get("Value.Description")
-        or row.get("Description")
-    )
-
-
-def _coerce_translation_code(value: str) -> object:
-    stripped = value.strip()
-    try:
-        numeric = float(stripped)
-    except ValueError:
-        return stripped
-    if numeric.is_integer():
-        return int(numeric)
-    return numeric
 
 
 def clean(

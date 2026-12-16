@@ -220,11 +220,24 @@ class DocumentationCacheTests(unittest.TestCase):
         error = HTTPError(url, 404, "Not Found", Message(), io.BytesIO(b""))
         opener = Mock(side_effect=error)
         with workspace_temp_dir() as tmp:
-            with self.assertRaises(NHANESDownloadError):
+            with self.assertRaises(NHANESDownloadError) as caught:
                 cache_html_document(url, cache_dir=tmp, retries=2, opener=opener)
 
         self.assertEqual(opener.call_count, 1)
         self.assertTrue(error.fp.closed)
+        self.assertIn("HTTP 404 Not Found", str(caught.exception))
+        self.assertIn("may not have published BPXO_I", str(caught.exception))
+
+    def test_missing_listing_page_is_not_described_as_a_table(self) -> None:
+        url = "https://wwwn.cdc.gov/Nchs/Nhanes/search/DataPage.aspx"
+        error = HTTPError(url, 404, "Not Found", Message(), io.BytesIO(b""))
+        with workspace_temp_dir() as tmp:
+            with self.assertRaises(NHANESDownloadError) as caught:
+                cache_html_document(
+                    url, cache_dir=tmp, retries=0, opener=Mock(side_effect=error)
+                )
+
+        self.assertTrue(str(caught.exception).endswith("(HTTP 404 Not Found)"))
 
 
 if __name__ == "__main__":

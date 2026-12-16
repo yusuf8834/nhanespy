@@ -152,6 +152,42 @@ class CodebookParserTests(unittest.TestCase):
             table.variables[1].description, "Smoked at least 100 cigarettes in life"
         )
 
+    def test_table_description_comes_from_page_title_heading(self) -> None:
+        # On real CDC pages <h1> is "National Health and Nutrition Examination
+        # Survey" for every table.
+        for table_name, expected in (
+            ("P_SMQ", "Smoking - Cigarette Use"),
+            ("AGP_L", "alpha-1-Acid Glycoprotein"),
+        ):
+            with self.subTest(table_name=table_name):
+                table = parse_codebook_html(
+                    (DOC_FIXTURES / f"{table_name}.htm").read_text(encoding="utf-8"),
+                    table_name=table_name,
+                )
+
+                self.assertEqual(table.description, expected)
+                self.assertEqual(
+                    set(codebook_to_dataframe(table)["table_description"]),
+                    {expected},
+                )
+
+    def test_table_description_matches_page_name_case_and_title(self) -> None:
+        html = """
+        <title>l13_b</title>
+        <h3>Table of Contents</h3>
+        <h1>National Health and Nutrition Examination Survey</h1>
+        <h3>Cholesterol - Total &amp; HDL (l13_b)</h3>
+        <h3 class="vartitle" id="LBXTC">LBXTC - Total Cholesterol (mg/dL)</h3>
+        """
+
+        # A caller-chosen table name still finds the heading through <title>.
+        for table_name in ("L13_B", "MY_TABLE"):
+            with self.subTest(table_name=table_name):
+                table = parse_codebook_html(html, table_name=table_name)
+
+                self.assertEqual(table.description, "Cholesterol - Total & HDL")
+                self.assertEqual([item.name for item in table.variables], ["LBXTC"])
+
     def test_documentation_table_does_not_become_variable_code_rows(self) -> None:
         # AGP_L's title heading is lowercase ("alpha-1-Acid Glycoprotein") and
         # its documentation section holds an LLOD table before the codebook.

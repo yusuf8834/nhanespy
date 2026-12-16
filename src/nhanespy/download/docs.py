@@ -25,6 +25,7 @@ from nhanespy.options import (
 from .client import (
     DEFAULT_NHANES_BASE_URL,
     NHANESDownloadError,
+    _download_error_message,
     _finish_failed_attempt,
     _open_url,
     normalize_nhanes_url,
@@ -300,7 +301,9 @@ def cache_html_document(
                 time.sleep(resolved_retry_delay)
 
     raise NHANESDownloadError(
-        f"Could not download NHANES documentation page from {normalized_url}"
+        _download_error_message(
+            "NHANES documentation page", normalized_url, last_error
+        )
     ) from last_error
 
 

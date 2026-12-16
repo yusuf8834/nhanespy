@@ -516,6 +516,11 @@ def manifest(
     This is the Python counterpart to R ``nhanesA::nhanesManifest``. Limited
     access rows are listing metadata only; NHANESPy does not download
     restricted data.
+
+    ``years`` is copied from CDC's listing. The listing CDC served in April
+    2026 had scrambled rows (for example ``FSQ_F``, a 2009-2010 table, under
+    2017-2020), which CDC has since corrected. Cached listings do not expire,
+    so pass ``overwrite=True`` to replace an old copy.
     """
 
     kind = _normalize_manifest_kind(which)
@@ -1135,14 +1140,11 @@ def _table_matches_years(
     begin, end = _years_span(record.years)
     if begin is None and end is None:
         try:
-            inferred = survey_year_for_table(record.table)
+            cycle = cycle_for_table(record.table)
         except ValueError:
-            inferred = ""
-        if inferred == "Nnyfs":
-            begin = end = 2012
-        elif inferred:
-            begin = int(inferred)
-            end = begin + 1
+            pass
+        else:
+            begin, end = cycle.start_year, cycle.end_year
     return _span_overlaps(begin, end, start_year=start_year, stop_year=stop_year)
 
 

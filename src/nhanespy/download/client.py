@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, urlunparse
@@ -123,6 +123,24 @@ def _finish_failed_attempt(exc: BaseException) -> bool:
     )
 
 
+def _download_error_message(what: str, url: str, error: BaseException | None) -> str:
+    """Describe a failed download, with the HTTP status when there is one."""
+
+    message = f"Could not download {what} from {url}"
+    if not isinstance(error, HTTPError):
+        return message
+    message = f"{message} (HTTP {error.code} {error.reason})"
+    source = PurePosixPath(urlparse(url).path)
+    # Listing pages (.aspx) are not tables, so the hint would be wrong there.
+    if error.code == 404 and source.suffix.casefold() in {".xpt", ".htm"}:
+        message = (
+            f"{message}. CDC may not have published {source.stem} for this cycle, "
+            "or it may be restricted; nhanespy.manifest('limitedaccess') lists "
+            "restricted tables"
+        )
+    return message
+
+
 def download_xpt_file(
     url: str,
     *,
@@ -191,7 +209,7 @@ def download_xpt_file(
                 time.sleep(resolved_retry_delay)
 
     raise NHANESDownloadError(
-        f"Could not download NHANES XPT file from {normalized_url}"
+        _download_error_message("NHANES XPT file", normalized_url, last_error)
     ) from last_error
 
 

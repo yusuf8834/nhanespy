@@ -173,6 +173,34 @@ class DownloadHttpErrorRetryTests(unittest.TestCase):
         self.assertIs(caught.exception.__cause__, error)
         self.assertTrue(error.fp.closed)
 
+    def test_not_found_message_says_table_may_not_be_public(self) -> None:
+        opener = Mock(side_effect=_http_error(self.URL, 404))
+        with workspace_temp_dir() as tmp:
+            with self.assertRaises(NHANESDownloadError) as caught:
+                download_xpt_file(self.URL, cache_dir=tmp, opener=opener)
+
+        message = str(caught.exception)
+        self.assertIn(f"Could not download NHANES XPT file from {self.URL}", message)
+        self.assertIn("HTTP 404", message)
+        self.assertIn("may not have published BPXO_I", message)
+        self.assertIn("restricted", message)
+
+    def test_other_failures_do_not_suggest_unpublished_table(self) -> None:
+        for error, expected in (
+            (_http_error(self.URL, 503), f"{self.URL} (HTTP 503 status)"),
+            (URLError("offline"), self.URL),
+        ):
+            with self.subTest(error=error), workspace_temp_dir() as tmp:
+                with self.assertRaises(NHANESDownloadError) as caught:
+                    download_xpt_file(
+                        self.URL,
+                        cache_dir=tmp,
+                        opener=Mock(side_effect=error),
+                        retries=0,
+                    )
+
+                self.assertTrue(str(caught.exception).endswith(expected))
+
     def test_download_retries_server_errors_and_timeouts(self) -> None:
         errors = [_http_error(self.URL, 503), _http_error(self.URL, 429)]
         opener = Mock(side_effect=[*errors, FakeResponse(b"after retry")])

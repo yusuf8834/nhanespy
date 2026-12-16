@@ -66,7 +66,11 @@ class ParsedCodebookVariable:
 
 @dataclass(frozen=True, slots=True)
 class ParsedCodebookTable:
-    """Table metadata parsed from a CDC documentation/codebook page."""
+    """Table metadata parsed from a CDC documentation/codebook page.
+
+    ``description`` is CDC's table title, such as "Blood Pressure" for
+    ``BPX_C``.
+    """
 
     name: str
     description: str
@@ -104,6 +108,7 @@ class _CodebookHtmlParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.title: str | None = None
         self.h1: str | None = None
+        self.plain_headings: list[str] = []
         self.variables: list[_VariableBuilder] = []
         self._tag_stack: list[str] = []
         self._capture_heading: str | None = None
@@ -202,6 +207,8 @@ class _CodebookHtmlParser(HTMLParser):
         elif tag == "h1":
             self.h1 = text or self.h1
         elif tag == "h3":
+            if self._heading_anchor is None:
+                self.plain_headings.append(text)
             parsed = _split_variable_heading(text)
             if parsed is None and self._heading_anchor is not None:
                 parsed = (self._heading_anchor, text)
@@ -214,6 +221,26 @@ class _CodebookHtmlParser(HTMLParser):
         self._capture_heading = None
         self._heading_parts = []
         self._heading_anchor = None
+
+    def table_description(self, table_name: str) -> str | None:
+        """Return the table description from the page's title heading.
+
+        CDC pages put the survey name in ``<h1>``, the bare table name in
+        ``<title>``, and the description in an unanchored ``<h3>`` that ends
+        with the table name in parentheses, such as "Blood Pressure (BPX_C)".
+        The name's case varies ("Cholesterol - Total & HDL (l13_b)").
+        """
+
+        for name in (table_name, self.title):
+            if not name:
+                continue
+            suffix = f"({name.strip()})".casefold()
+            for heading in self.plain_headings:
+                if heading.casefold().endswith(suffix):
+                    description = heading[: heading.rindex("(")].strip()
+                    if description:
+                        return description
+        return None
 
     def variable_sections(self) -> list[_VariableBuilder]:
         """Return the ``<h3>`` sections that describe variables.
@@ -315,6 +342,11 @@ def parse_codebook_html(
     heading carries such markup falls back to treating every
     ``"NAME - description"`` heading as a variable.
 
+    The table description is the page's title heading without the table name:
+    "Smoking - Cigarette Use" for ``P_SMQ``. CDC's ``<h1>`` is the survey name
+    on every codebook page, so it is used only when the page has no title
+    heading, followed by ``<title>`` and then ``table_name``.
+
     The parser does not fetch documents itself; use
     :func:`nhanespy.download.cache_table_document` first when working with
     live CDC pages.
@@ -343,7 +375,12 @@ def parse_codebook_html(
         )
         for variable in parser.variable_sections()
     )
-    description = parser.h1 or parser.title or table_name
+    description = (
+        parser.table_description(table_name)
+        or parser.h1
+        or parser.title
+        or table_name
+    )
     return ParsedCodebookTable(
         name=table_name,
         description=description,
