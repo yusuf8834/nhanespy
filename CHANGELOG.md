@@ -20,6 +20,14 @@
 - `build_dataset` returns a variable requested twice in different case once, and
   requesting `SEQN` next to other variables no longer loads an extra table,
   which added rows to outer joins.
+- `build_tabular_pipeline` treats `None`, `pd.NA`, and `pd.NaT` like `np.nan`.
+  `None` in a categorical column used to become a category of its own and
+  `pd.NA` made `fit` fail. Pipelines refitted on data with `None` categories
+  produce different features: the spurious `_None` column is gone and those rows
+  get the most frequent value. `build_native_tabular_pipeline` now also accepts
+  `pd.NA` in numeric columns of object dtype.
+- `build_tabular_pipeline` accepts `string` or text `category` columns together
+  with `Int64` or `boolean` ones, as `DataFrame.convert_dtypes` returns.
 
 ## 0.4.0 (2026-12-16)
 

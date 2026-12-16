@@ -10,12 +10,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, OneToOneFeatureMixin, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+from sklearn.utils import check_array
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +121,56 @@ def infer_tabular_feature_spec(
     return TabularFeatureSpec(numeric=tuple(numeric), categorical=tuple(categorical))
 
 
+def _holds_text(dtype: object) -> bool:
+    """Return whether a column dtype, or its categories' dtype, is text."""
+
+    if isinstance(dtype, pd.CategoricalDtype):
+        dtype = dtype.categories.dtype
+    return pd.api.types.is_string_dtype(dtype)
+
+
+def _to_array_with_nan(X: object) -> object:
+    """Convert columns to one array in which every missing value is ``np.nan``.
+
+    ``SimpleImputer`` looks for a single marker, ``np.nan``. In object data it
+    keeps ``None`` as a value and raises ``TypeError`` on ``pd.NA``.
+
+    The conversion is the one ``SimpleImputer`` itself applies, so the values,
+    and the one-hot names made from them, are the same as without this step.
+    """
+
+    if isinstance(X, pd.DataFrame):
+        # check_array tries to cast text to float when it sits next to a
+        # nullable or boolean column, unless the text has object dtype.
+        X = X.astype({name: object for name in X if _holds_text(X[name].dtype)})
+    array = check_array(X, accept_sparse="csc", dtype=None, ensure_all_finite=False)
+    if array.dtype == object:
+        array = np.where(pd.isna(array), np.nan, array)
+    return array
+
+
+def _replace_na_in_object_columns(X: pd.DataFrame) -> pd.DataFrame:
+    """Replace missing values in object columns with ``np.nan``.
+
+    Estimators convert object columns with ``float()``, which rejects ``pd.NA``.
+    Columns of any other dtype are returned unchanged.
+    """
+
+    columns = [name for name in X if X[name].dtype == object]
+    if columns:
+        X = X.copy()
+        for name in columns:
+            X.loc[X[name].isna(), name] = np.nan
+    return X
+
+
+def _missing_to_nan_step() -> tuple[str, FunctionTransformer]:
+    return (
+        "missing",
+        FunctionTransformer(_to_array_with_nan, feature_names_out="one-to-one"),
+    )
+
+
 def build_tabular_pipeline(
     estimator: object,
     *,
@@ -146,10 +198,18 @@ def build_tabular_pipeline(
     build_native_tabular_pipeline
         Skips imputation, scaling, and one-hot encoding, for estimators that
         handle missing values and categories themselves.
+
+    Notes
+    -----
+    ``np.nan``, ``None``, ``pd.NA``, and ``pd.NaT`` all count as missing. Numeric
+    columns are imputed with the median and categorical columns with the most
+    frequent value, so a missing value never becomes a category of its own. A
+    column with no observed value in ``fit`` is dropped.
     """
 
     numeric_steps: list[tuple[str, object]] = [
-        ("imputer", SimpleImputer(strategy="median"))
+        _missing_to_nan_step(),
+        ("imputer", SimpleImputer(strategy="median")),
     ]
     if scale_numeric:
         numeric_steps.append(("scaler", StandardScaler()))
@@ -163,6 +223,7 @@ def build_tabular_pipeline(
                 "categorical",
                 Pipeline(
                     [
+                        _missing_to_nan_step(),
                         ("imputer", SimpleImputer(strategy="most_frequent")),
                         (
                             "encoder",
@@ -219,7 +280,8 @@ def build_native_tabular_pipeline(
 ) -> Pipeline:
     """Build a pipeline for estimators that handle missing values and categories.
 
-    Numeric columns reach the estimator unchanged, with their missing values.
+    Numeric columns reach the estimator unchanged, with their missing values
+    (written as ``np.nan`` in object columns).
     Categorical columns, whether text or numeric codes, reach it as pandas
     ``category`` columns, with missing values kept. Nothing is imputed, scaled,
     or one-hot encoded. Columns not in ``feature_spec`` are dropped.
@@ -283,7 +345,10 @@ def build_native_tabular_pipeline(
 
     transformers: list[tuple[str, object, Sequence[str]]] = []
     if feature_spec.numeric:
-        transformers.append(("numeric", "passthrough", feature_spec.numeric))
+        replace_na = FunctionTransformer(
+            _replace_na_in_object_columns, feature_names_out="one-to-one"
+        )
+        transformers.append(("numeric", replace_na, feature_spec.numeric))
     if feature_spec.categorical:
         transformers.append(
             ("categorical", _CategoryDtypeEncoder(), feature_spec.categorical)

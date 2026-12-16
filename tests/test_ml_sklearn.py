@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pickle
 import unittest
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -298,50 +299,267 @@ class NativeTabularPipelineTests(unittest.TestCase):
         )
 
 
+def _released_pipeline(
+    model: object, spec: TabularFeatureSpec, *, scale_numeric: bool = True
+) -> Pipeline:
+    """Return a hand-written copy of ``build_tabular_pipeline`` as of 0.4.0."""
+
+    scaler = [("scaler", StandardScaler())] if scale_numeric else []
+    numeric = Pipeline([("imputer", SimpleImputer(strategy="median")), *scaler])
+    categorical = Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("encoder", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+        ]
+    )
+    transformers = [("numeric", numeric, spec.numeric)]
+    transformers.append(("categorical", categorical, spec.categorical))
+    preprocessor = ColumnTransformer([step for step in transformers if step[2]])
+    return Pipeline([("preprocessor", preprocessor), ("model", model)])
+
+
 class DefaultTabularPipelineTests(unittest.TestCase):
+    def assert_same_as_released(
+        self,
+        frame: pd.DataFrame,
+        target: pd.Series,
+        spec: TabularFeatureSpec,
+        *,
+        scale_numeric: bool = True,
+        **fit_params: object,
+    ) -> None:
+        fitted = [
+            build(
+                LogisticRegression(max_iter=1000), **specs, scale_numeric=scale_numeric
+            ).fit(frame, target, **fit_params)
+            for build, specs in (
+                (build_tabular_pipeline, {"feature_spec": spec}),
+                (_released_pipeline, {"spec": spec}),
+            )
+        ]
+        names, expected_names = map(transformed_feature_names, fitted)
+        self.assertEqual(names, expected_names)
+        probabilities, expected = (pipe.predict_proba(frame) for pipe in fitted)
+        np.testing.assert_array_equal(probabilities, expected)
+
     def test_defaults_still_impute_scale_and_one_hot_encode(self) -> None:
         frame, target, weights = _synthetic_frame()
-        for options, scaler in (
-            ({}, [("scaler", StandardScaler())]),
-            ({"scale_numeric": False}, []),
-        ):
+        for options in ({}, {"scale_numeric": False}):
             with self.subTest(options=options):
-                pipeline = build_tabular_pipeline(
-                    LogisticRegression(max_iter=1000), feature_spec=SPEC, **options
-                )
-                numeric = Pipeline(
-                    [("imputer", SimpleImputer(strategy="median")), *scaler]
-                )
-                categorical = Pipeline(
-                    [
-                        ("imputer", SimpleImputer(strategy="most_frequent")),
-                        (
-                            "encoder",
-                            OneHotEncoder(handle_unknown="ignore", sparse_output=False),
-                        ),
-                    ]
-                )
-                expected = Pipeline(
-                    [
-                        (
-                            "preprocessor",
-                            ColumnTransformer(
-                                [
-                                    ("numeric", numeric, NUMERIC),
-                                    ("categorical", categorical, CATEGORICAL),
-                                ]
-                            ),
-                        ),
-                        ("model", LogisticRegression(max_iter=1000)),
-                    ]
+                self.assert_same_as_released(
+                    frame, target, SPEC, model__sample_weight=weights, **options
                 )
 
-                self.assertEqual(repr(pipeline), repr(expected))
-                pipeline.fit(frame, target, model__sample_weight=weights)
-                expected.fit(frame, target, model__sample_weight=weights)
-                np.testing.assert_array_equal(
-                    pipeline.predict_proba(frame), expected.predict_proba(frame)
+    def test_output_is_unchanged_for_dtypes_that_already_worked(self) -> None:
+        text = pd.Series(["a", "b", np.nan, "a", "b", "c"] * 5, dtype=object)
+        codes = pd.Series([1.0, 2.0, np.nan, 2.0, 1.0, 1.0] * 5)
+        full = codes.fillna(7.0)
+        columns = {
+            "text": text,
+            "category": text.astype("category"),
+            "string": text.fillna("c").astype("string"),
+            "codes": codes,
+            "code_category": codes.astype("category"),
+            "integer": full.astype("int64"),
+            "Int64": codes.astype("Int64"),
+            "Int64_full": full.astype("Int64"),
+            "boolean": (codes == 1).astype("boolean").mask(codes.isna()),
+            "bool": codes == 1,
+        }
+        target = pd.Series([0, 1, 0, 1, 1, 0] * 5)
+        # The names depend on which dtypes share the block: an Int64 code is
+        # "1.0" on its own and "1" next to text.
+        blocks = [(name,) for name in columns if name != "bool"]
+        blocks += [
+            ("text", "codes", "integer", "bool"),
+            ("text", "Int64_full"),
+            ("string", "integer", "codes"),
+            ("category", "codes"),
+            ("code_category", "Int64"),
+            ("codes", "Int64", "boolean", "bool"),
+        ]
+        for block in blocks:
+            with self.subTest(categorical=block):
+                frame = pd.DataFrame({name: columns[name] for name in block})
+                self.assert_same_as_released(
+                    frame, target, TabularFeatureSpec(numeric=(), categorical=block)
                 )
+        numeric = ("codes", "Int64", "boolean", "integer")
+        self.assert_same_as_released(
+            pd.DataFrame(columns), target, TabularFeatureSpec(numeric, ("text",))
+        )
+
+
+TEXT = ["a", "b", "a", "MISSING", "b", "a"]
+CODES = [1, 2, 1, "MISSING", 2, 1]
+FLAGS = [True, False, True, "MISSING", False, True]
+
+
+def _with_marker(values: list, marker: object, dtype: object) -> pd.Series:
+    filled = [marker if value == "MISSING" else value for value in values]
+    return pd.Series(filled, dtype=dtype)
+
+
+def _missing_categoricals() -> dict[str, pd.Series]:
+    """Return columns that all hold one missing value, in row 3."""
+
+    columns = {
+        f"{kind} object {marker}": _with_marker(values, marker, object)
+        for kind, values in (("text", TEXT), ("code", CODES), ("flag", FLAGS))
+        for marker in (np.nan, None, pd.NA, pd.NaT)
+    }
+    string = _with_marker(TEXT, pd.NA, "string")
+    integer = _with_marker(CODES, pd.NA, "Int64")
+    columns |= {
+        "default text": pd.Series(_with_marker(TEXT, None, object).tolist()),
+        "string": string,
+        "category from object": _with_marker(TEXT, None, "category"),
+        "category from string": string.astype("category"),
+        "category from Int64": integer.astype("category"),
+        "Int64": integer,
+        "Float64": integer.astype("Float64"),
+        "boolean": _with_marker(FLAGS, pd.NA, "boolean"),
+        "float": _with_marker(CODES, np.nan, "float64"),
+    }
+    return columns
+
+
+class MissingMarkerTests(unittest.TestCase):
+    """``None``, ``pd.NA``, and ``pd.NaT`` behave like ``np.nan``."""
+
+    def setUp(self) -> None:
+        self.target = [0, 1, 0, 1, 1, 0]
+        # Row 3 takes the most frequent value, which rows 0, 2, and 5 hold.
+        self.is_mode = np.array([1, 0, 1, 1, 0, 1], dtype=float)
+
+    def _fit(self, frame: pd.DataFrame) -> Pipeline:
+        spec = TabularFeatureSpec(numeric=(), categorical=tuple(frame.columns))
+        pipeline = build_tabular_pipeline(LogisticRegression(), feature_spec=spec)
+        return pipeline.fit(frame, self.target)
+
+    def _assert_imputed(self, frame: pd.DataFrame) -> None:
+        pipeline = self._fit(frame)
+        encoded = pipeline[:-1].transform(frame)
+        names = transformed_feature_names(pipeline)
+        self.assertEqual(len(names), 2 * frame.shape[1], names)
+        for position in range(0, len(names), 2):
+            pair = encoded[:, position : position + 2]
+            mode = pair[:, pair[0].argmax()]
+            np.testing.assert_array_equal(mode, self.is_mode)
+            np.testing.assert_array_equal(pair.sum(axis=1), np.ones(6))
+
+    def test_categorical_marker_is_imputed_with_the_most_frequent_value(self) -> None:
+        for label, column in _missing_categoricals().items():
+            with self.subTest(column=label):
+                self._assert_imputed(pd.DataFrame({"x": column}))
+
+    def test_categorical_marker_is_imputed_next_to_other_dtypes(self) -> None:
+        columns = _missing_categoricals()
+        for other in ("text object None", "string", "category from object", "Int64"):
+            for label, column in columns.items():
+                with self.subTest(column=label, other=other):
+                    self._assert_imputed(
+                        pd.DataFrame({"x": column, "other": columns[other]})
+                    )
+        self._assert_imputed(pd.DataFrame(columns))
+
+    def test_none_gives_no_category_of_its_own(self) -> None:
+        smoking = pd.Series(["never", None, "former", "never", None, "never"])
+        pipeline = self._fit(pd.DataFrame({"smoking": smoking.astype(object)}))
+
+        self.assertEqual(
+            transformed_feature_names(pipeline),
+            ["categorical__smoking_former", "categorical__smoking_never"],
+        )
+
+    def test_marker_first_seen_at_prediction_is_imputed(self) -> None:
+        complete = {
+            "text": pd.Series(["a", "b", "a", "a", "b", "a"], dtype=object),
+            "float": pd.Series([1.0, 2.0, 1.0, 1.0, 2.0, 1.0]),
+            "Int64": pd.Series([1, 2, 1, 1, 2, 1], dtype="Int64"),
+            "boolean": pd.Series([True, False, True, True, False, True]).astype(
+                "boolean"
+            ),
+        }
+        markers = [pd.Series([m], dtype=object) for m in (np.nan, None, pd.NA, pd.NaT)]
+        markers += [pd.Series([pd.NA], dtype=d) for d in ("string", "Int64")]
+        markers.append(pd.Series([np.nan]))
+        for label, column in complete.items():
+            pipeline = self._fit(pd.DataFrame({"x": column}))
+            expected = pipeline[:-1].transform(pd.DataFrame({"x": column.head(1)}))
+            for marker in markers:
+                with self.subTest(fitted=label, dtype=marker.dtype, marker=marker[0]):
+                    np.testing.assert_array_equal(
+                        pipeline[:-1].transform(pd.DataFrame({"x": marker})), expected
+                    )
+
+    def test_column_without_observed_values_is_dropped(self) -> None:
+        for marker in (np.nan, None, pd.NA):
+            with self.subTest(marker=marker), warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                empty = pd.Series([marker] * 6, dtype=object)
+                frame = pd.DataFrame({"empty": empty, "x": ["a", "b"] * 3})
+                self.assertEqual(
+                    transformed_feature_names(self._fit(frame)),
+                    ["categorical__x_a", "categorical__x_b"],
+                )
+
+    def test_numeric_marker_is_imputed_with_the_median(self) -> None:
+        values = [1.0, 2.0, 4.0, "MISSING", 8.0, 16.0]
+        columns = {
+            f"object {m}": _with_marker(values, m, object)
+            for m in (np.nan, None, pd.NA, pd.NaT)
+        }
+        for dtype in ("Int64", "Float64"):
+            columns[dtype] = _with_marker(values, pd.NA, dtype)
+        columns["float"] = _with_marker(values, np.nan, "float64")
+        frame = pd.DataFrame(columns)
+        for names in [(name,) for name in columns] + [tuple(columns)]:
+            with self.subTest(numeric=names):
+                pipeline = build_tabular_pipeline(
+                    LogisticRegression(),
+                    feature_spec=TabularFeatureSpec(numeric=names, categorical=()),
+                    scale_numeric=False,
+                ).fit(frame, self.target)
+                np.testing.assert_array_equal(
+                    pipeline[:-1].transform(frame),
+                    np.tile([[1.0], [2.0], [4.0], [4.0], [8.0], [16.0]], len(names)),
+                )
+
+    def test_set_output_clone_and_pickle_keep_working(self) -> None:
+        columns = _missing_categoricals()
+        frame = pd.DataFrame({"x": columns["string"], "code": columns["Int64"]})
+        pipeline = self._fit(frame)
+        expected = pipeline[:-1].transform(frame)
+        restored = pickle.loads(pickle.dumps(pipeline))
+        np.testing.assert_array_equal(restored[:-1].transform(frame), expected)
+
+        as_pandas = clone(pipeline).set_output(transform="pandas")
+        output = as_pandas.fit(frame, self.target)[:-1].transform(frame)
+        self.assertEqual(output.columns.tolist(), transformed_feature_names(pipeline))
+        np.testing.assert_array_equal(output.to_numpy(), expected)
+
+    def test_native_pipeline_passes_markers_on_as_missing(self) -> None:
+        frame, target, _ = _synthetic_frame()
+        expected = (
+            build_native_tabular_pipeline(_tree(), feature_spec=SPEC)
+            .fit(frame, target)
+            .predict_proba(frame)
+        )
+        for marker in (None, pd.NA):
+            with self.subTest(marker=marker):
+                marked = frame.astype(object)
+                marked = marked.where(marked.notna(), marker)
+                self.assertTrue(any(value is marker for value in marked["BMXBMI"]))
+                pipeline = build_native_tabular_pipeline(_tree(), feature_spec=SPEC)
+                pipeline.fit(marked, target)
+                received = pipeline[:-1].transform(marked)
+
+                np.testing.assert_array_equal(
+                    received.isna().to_numpy(),
+                    frame[[*NUMERIC, *CATEGORICAL]].isna().to_numpy(),
+                )
+                np.testing.assert_array_equal(pipeline.predict_proba(marked), expected)
 
 
 if __name__ == "__main__":
