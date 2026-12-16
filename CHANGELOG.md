@@ -4,6 +4,9 @@
 
 ### Added
 
+- `nhanespy.ml.build_native_tabular_pipeline` builds a pipeline for models such
+  as `HistGradientBoostingClassifier` that handle missing values and categories
+  themselves: no imputation, scaling, or one-hot encoding.
 - `nhanespy.select_cycles` and `nhanespy.cycle_mask` are now top-level exports
   (the `nhanespy.cycles` submodule path still works).
 
@@ -15,6 +18,37 @@
 
 ### Fixed
 
+- `add_blood_pressure_averages` keeps the pulse or diastolic average of a row
+  that has no valid systolic reading, and sets its method column, instead of
+  returning missing values. Rows with a valid systolic reading do not change.
+- `derive_oscillometric_blood_pressure_averages` (and the
+  `oscillometric_blood_pressure` recipe feature) now falls back to the
+  auscultatory columns per row instead of for the whole frame, so `BPX` rows
+  in a frame that also has `BPXO` rows no longer get missing averages. The
+  fallback averages also include the fourth reading and skip zero diastolic
+  readings, which changes auscultatory averages (for example the 2017-2018
+  `BPX_J` mean diastolic goes from 68.3 to 69.5 mm Hg). Averages of frames
+  with only oscillometric readings do not change.
+- `apply_missing_codes` and `clean` keep numeric columns numeric. A column in
+  which a missing code was found used to become `object` with `pd.NA`; it is
+  now `float64` with `NaN`, the same as `apply_special_codes`.
+- `codebook()` and `parse_codebook_html` return CDC's table title as the table
+  `description` (for example "Smoking - Cigarette Use" for `P_SMQ`) instead of
+  "National Health and Nutrition Examination Survey" for every table.
+- `manifest()` documents that its years come from CDC's listing, that the
+  listing CDC served in April 2026 had wrong years for some tables, and that
+  `overwrite=True` replaces a cached copy of it.
+- Year filters on the table manifest use the real cycle years for rows without
+  a years value: 2021-2023 for `_L` tables and 2017-2020 for `P_` tables.
+- Download errors include the HTTP status. For a 404, the message says the
+  table may not be published for that cycle or may be restricted.
+- `build_dataset` with a catalog that lists a requested variable in two tables
+  of the cycle now returns both copies as `NAME__TABLE` with a
+  `SharedColumnWarning`, instead of silently reading only the last-listed
+  table. The built-in catalog has no such variables.
+- `validate_mapping_records` accepts two `SourceTableMapping` records of one
+  family and cycle that name different tables, as it already did for variable
+  mappings. Two records for the same table are still rejected.
 - `normalize_cycle(2018.0)` now accepts whole-number floats and NumPy scalars,
   like `cycle_for_year`; a non-integral float such as `2018.5` raises
   `ValueError: Invalid NHANES survey year` (it used to say "Unknown NHANES
