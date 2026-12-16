@@ -72,6 +72,27 @@ class EvaluationMetricTests(unittest.TestCase):
         self.assertGreaterEqual(table.shape[0], 1)
         self.assertTrue({"mean_confidence", "accuracy"} <= set(table))
 
+    def test_calibration_by_confidence_accepts_integer_labels(self) -> None:
+        probabilities = pd.DataFrame({0: [0.8, 0.3, 0.4], 1: [0.2, 0.7, 0.6]})
+
+        table = calibration_by_confidence(probabilities, [0, 1, 1], bins=2)
+
+        self.assertEqual(int(table["n"].sum()), 3)
+        # Predicted 0, 1, 1 against true 0, 1, 1: every row is correct.
+        self.assertEqual(table["accuracy"].tolist(), [1.0] * len(table))
+
+    def test_calibration_by_confidence_rejects_length_mismatch(self) -> None:
+        probabilities = pd.DataFrame(
+            {"Normal": [0.8, 0.3, 0.4], "Diabetes": [0.2, 0.7, 0.6]}
+        )
+
+        for y_true in (["Normal", "Diabetes"], ["Normal"] * 4, []):
+            with self.subTest(n=len(y_true)):
+                with self.assertRaisesRegex(ValueError, "different lengths"):
+                    calibration_by_confidence(probabilities, y_true)
+        with self.assertRaisesRegex(ValueError, "different lengths"):
+            calibration_by_confidence(probabilities.iloc[0:0], ["Normal"])
+
     def test_calibration_by_confidence_empty_probabilities_schema(self) -> None:
         table = calibration_by_confidence(pd.DataFrame(), [], bins=2)
 

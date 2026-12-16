@@ -35,10 +35,13 @@ from sklearn.metrics import (
 _TINY_ZERO_WEIGHT = 1e-70
 _TARGET_TOLERANCE = 1e-12
 
+# Class labels may be strings or integers (for example 0/1 codes).
+_Labels = Sequence[str | int] | np.ndarray | pd.Series
+
 
 def prediction_metrics(
-    y_true: Sequence[str],
-    y_pred: Sequence[str],
+    y_true: _Labels,
+    y_pred: _Labels,
 ) -> dict[str, float]:
     """Return common sample-level classification metrics.
 
@@ -60,8 +63,8 @@ def prediction_metrics(
 
 
 def per_class_metrics_table(
-    y_true: Sequence[str],
-    y_pred: Sequence[str],
+    y_true: _Labels,
+    y_pred: _Labels,
 ) -> pd.DataFrame:
     """Return per-class precision, recall, F1, and support.
 
@@ -90,10 +93,10 @@ def per_class_metrics_table(
 
 
 def confusion_matrix_table(
-    y_true: Sequence[str],
-    y_pred: Sequence[str],
+    y_true: _Labels,
+    y_pred: _Labels,
     *,
-    labels: Sequence[str] | None = None,
+    labels: Sequence[str | int] | None = None,
 ) -> pd.DataFrame:
     """Return a long-form confusion matrix table.
 
@@ -128,7 +131,7 @@ def confusion_matrix_table(
 
 def calibration_by_confidence(
     probabilities: pd.DataFrame,
-    y_true: Sequence[str],
+    y_true: _Labels,
     *,
     bins: int = 10,
 ) -> pd.DataFrame:
@@ -140,7 +143,9 @@ def calibration_by_confidence(
         DataFrame whose columns are class labels and whose values are predicted
         probabilities.
     y_true
-        True class labels aligned to ``probabilities``.
+        True class labels, strings or integers, aligned to ``probabilities``
+        by position (not by pandas index). Must have one label per row of
+        ``probabilities``.
     bins
         Number of confidence bins.
 
@@ -149,8 +154,18 @@ def calibration_by_confidence(
     pandas.DataFrame
         Confidence-bin diagnostics with counts, mean confidence, accuracy, and
         confidence error.
+
+    Raises
+    ------
+    ValueError
+        If ``y_true`` and ``probabilities`` have different numbers of rows.
     """
 
+    if len(y_true) != len(probabilities):
+        raise ValueError(
+            "y_true and probabilities have different lengths "
+            f"({len(y_true)} vs {len(probabilities)})."
+        )
     if probabilities.empty:
         return pd.DataFrame(
             columns=[

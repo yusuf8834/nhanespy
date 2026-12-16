@@ -1,15 +1,27 @@
 """Python tools for working with NHANES data.
 
-NHANESPy is a beta-stage package for accessing, exploring, cleaning, and
-preparing National Health and Nutrition Examination Survey data in Python.
+NHANESPy accesses, explores, cleans, and prepares National Health and
+Nutrition Examination Survey data as pandas DataFrames. The top-level
+namespace covers the common workflow:
 
-The top-level API stays focused on stable access, metadata, cleaning, and
-single-cycle dataset workflows. Newer Phase 6 cross-cycle helpers are exposed
-through their submodules, such as :mod:`nhanespy.cycles`,
-:mod:`nhanespy.mapping`, and :mod:`nhanespy.dataset`, while that experimental
-surface is documented and hardened. Two helpers that work on cross-cycle
-build output are also top-level: :func:`add_pooled_weight` and
-:func:`apply_special_codes_by_source`.
+* download and listing: :func:`table`, :func:`manifest`,
+  :func:`table_summary`, and the ``list_*`` / ``search_public_*`` helpers;
+* metadata: :func:`codebook`, :func:`get_variable`, and
+  :func:`search_variables`;
+* cleaning: :func:`clean`, :func:`apply_missing_codes`,
+  :func:`apply_special_codes`, :func:`decode_labels`, and :func:`translate`;
+* datasets: :func:`get` and :func:`build_dataset` for one survey cycle;
+* cross-cycle helpers: :func:`select_cycles` and :func:`cycle_mask` to filter
+  by cycle, :func:`add_pooled_weight`, and
+  :func:`apply_special_codes_by_source` for cross-cycle build output;
+* configuration and diagnostics: :func:`set_options`, :func:`get_options`,
+  :func:`options_context`, and :func:`doctor`.
+
+Further tools live in submodules: :mod:`nhanespy.cycles` (cycle and table-name
+rules), :mod:`nhanespy.dataset` (cross-cycle builds and recipes),
+:mod:`nhanespy.mapping`, :mod:`nhanespy.features`, :mod:`nhanespy.explore`,
+:mod:`nhanespy.ml`, and :mod:`nhanespy.evaluation`. The package is in beta, so
+submodule APIs can still change between minor releases.
 """
 
 from ._version import __version__, get_version
@@ -23,6 +35,7 @@ from .cleaning import (
     translate,
     translation_lookup,
 )
+from .cycles import cycle_mask, select_cycles
 from .dataset import build_dataset, get
 from .diagnostics import doctor
 from .download import (
@@ -61,6 +74,7 @@ __all__ = [
     "codebook",
     "codebook_from_url",
     "codebook_to_dataframe",
+    "cycle_mask",
     "decode_labels",
     "doctor",
     "get",
@@ -78,6 +92,7 @@ __all__ = [
     "search_public_tables",
     "search_public_variables",
     "search_variables",
+    "select_cycles",
     "set_options",
     "table",
     "table_summary",

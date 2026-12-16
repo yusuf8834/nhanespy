@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `nhanespy.select_cycles` and `nhanespy.cycle_mask` are now top-level exports
+  (the `nhanespy.cycles` submodule path still works).
+
+### Changed
+
+- Dropped the unused `typing-extensions` runtime dependency.
+- Rewrote the stale "Phase 6 / experimental" wording in the `nhanespy` and
+  `nhanespy.cycles` module docstrings.
+
+### Fixed
+
+- `normalize_cycle(2018.0)` now accepts whole-number floats and NumPy scalars,
+  like `cycle_for_year`; a non-integral float such as `2018.5` raises
+  `ValueError: Invalid NHANES survey year` (it used to say "Unknown NHANES
+  cycle"). `cycle_mask` and `select_cycles` accept the same scalars.
+- `calibration_by_confidence` raises `ValueError` when `y_true` and
+  `probabilities` differ in length (a short `y_true` used to be scored as
+  all-wrong for the missing rows). Evaluation label type hints now allow
+  integer labels.
+
 ## 0.3.0 (2026-12-15)
 
 ### Fixed

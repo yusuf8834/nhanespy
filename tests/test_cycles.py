@@ -287,16 +287,36 @@ class CycleInputValidationTests(unittest.TestCase):
                     cycle_for_year(value)
 
     def test_integer_like_years_still_work(self) -> None:
-        self.assertEqual(normalize_cycle(np.int64(2018)).cycle_id, "2017-2018")
         self.assertEqual(normalize_cycle(" 2018 ").cycle_id, "2017-2018")
-        self.assertEqual(cycle_for_year(2018.0).cycle_id, "2017-2018")
         self.assertEqual(cycle_for_year(" 2018 ").cycle_id, "2017-2018")
 
-    def test_fractional_years_are_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "Invalid NHANES survey year"):
-            cycle_for_year(2018.5)
-        with self.assertRaisesRegex(ValueError, "Unknown NHANES cycle"):
-            normalize_cycle(2018.5)
+    def test_whole_number_floats_and_numpy_scalars_are_accepted(self) -> None:
+        values = (
+            2018.0,
+            np.float64(2018),
+            np.float32(2018),
+            np.int64(2018),
+            np.int32(2017),
+            np.uint16(2018),
+        )
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(normalize_cycle(value).cycle_id, "2017-2018")
+                self.assertEqual(cycle_for_year(value).cycle_id, "2017-2018")
+
+    def test_fractional_and_non_finite_years_are_rejected(self) -> None:
+        for value in (2018.5, np.float64(2018.5), float("nan"), float("inf")):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid NHANES survey year"):
+                    cycle_for_year(value)
+                with self.assertRaisesRegex(ValueError, "Invalid NHANES survey year"):
+                    normalize_cycle(value)
+
+    def test_unreleased_whole_number_floats_keep_the_explanation(self) -> None:
+        for value in (2019.0, np.float64(2020), 2024.0):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "never released|no 2023-2024"):
+                    normalize_cycle(value)
 
 
 class CycleSelectionTests(unittest.TestCase):
@@ -330,6 +350,22 @@ class CycleSelectionTests(unittest.TestCase):
     def test_mask_matches_label_column_too(self) -> None:
         mask = cycle_mask(self.data["nhanes_cycle_label"], "2017-2020")
         self.assertEqual(mask.tolist(), [False, False, True, True])
+
+    def test_numpy_and_float_scalars_select_one_cycle(self) -> None:
+        for value in (np.int64(2018), np.float64(2018), 2018.0):
+            with self.subTest(value=value):
+                mask = cycle_mask(self.data["nhanes_cycle_id"], value)
+                self.assertEqual(mask.tolist(), [False, True, False, False])
+
+    def test_top_level_exports_are_the_submodule_functions(self) -> None:
+        import nhanespy
+
+        self.assertIs(nhanespy.select_cycles, select_cycles)
+        self.assertIs(nhanespy.cycle_mask, cycle_mask)
+        self.assertIn("select_cycles", nhanespy.__all__)
+        self.assertIn("cycle_mask", nhanespy.__all__)
+        selected = nhanespy.select_cycles(self.data, "2017-2020")
+        self.assertEqual(selected["SEQN"].tolist(), [3, 4])
 
     def test_year_selects_continuous_cycle_only(self) -> None:
         mask = cycle_mask(self.data["nhanes_cycle_id"], 2017)

@@ -1,9 +1,18 @@
-"""Experimental helpers for NHANES survey cycles and table names.
+"""Survey cycles, table-name suffixes, and cycle selection for NHANES.
 
-This module centralizes cycle and suffix rules that were previously scattered
-across table URL resolution and paper scripts. The behavior follows the local
-R ``nhanesA`` reference for NHANES-specific edge cases, especially
-``nhanes_constants.R`` and ``nhanes_internal_functions.R``:
+This module is the single place that knows which NHANES cycle a year, label,
+table suffix, or table name belongs to. :func:`normalize_cycle` turns any
+accepted spelling into one :class:`NHANESCycle` record; :func:`cycle_for_year`,
+:func:`cycle_for_suffix`, and :func:`parse_table_name` resolve years, suffixes,
+and table names; :func:`table_name_for_cycle` goes the other way; and
+:func:`select_cycles` and :func:`cycle_mask` filter cross-cycle data by cycle
+whatever spelling the caller uses. The last two are also available as
+``nhanespy.select_cycles`` and ``nhanespy.cycle_mask``; everything else is
+imported from ``nhanespy.cycles``.
+
+The behavior follows the local R ``nhanesA`` reference for NHANES-specific
+edge cases, especially ``nhanes_constants.R`` and
+``nhanes_internal_functions.R``:
 
 * odd and even years map to the same two-year continuous NHANES cycle;
 * most continuous tables use a suffix such as ``_J`` for 2017-2018;
@@ -14,9 +23,6 @@ R ``nhanesA`` reference for NHANES-specific edge cases, especially
 * pre-pandemic tables use the ``P_`` prefix;
 * NNYFS tables use the ``Y_`` prefix;
 * a few historical anomaly tables need explicit year handling.
-
-The helpers are experimental in Phase 6. They are intentionally submodule-only
-until the cross-cycle builder API is hardened.
 """
 
 from __future__ import annotations
@@ -243,7 +249,7 @@ def known_cycles(*, include_special: bool = True) -> tuple[NHANESCycle, ...]:
     return KNOWN_CYCLES if include_special else CONTINUOUS_CYCLES
 
 
-def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
+def normalize_cycle(value: str | int | float | NHANESCycle) -> NHANESCycle:
     """Normalize a cycle-like value to an :class:`NHANESCycle`.
 
     Matching is case-insensitive, ignores surrounding whitespace, and treats
@@ -253,8 +259,9 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
 
     Accepted spellings:
 
-    * a year, as ``int`` or ASCII digit string (``2017``, ``"2018"``): the
-      continuous cycle containing that year (both map to ``"2017-2018"``).
+    * a year, as ``int``, a whole-number ``float`` or NumPy scalar, or an
+      ASCII digit string (``2017``, ``2018.0``, ``"2018"``): the continuous
+      cycle containing that year (all map to ``"2017-2018"``).
       2021, 2022, and 2023 map to August 2021-August 2023. A year never
       selects the pre-pandemic cycle, even though 2017-2020 overlaps it;
     * a continuous cycle label or ID (``"2017-2018"``). The August
@@ -285,7 +292,8 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
     TypeError
         If the value is a boolean.
     ValueError
-        If the value is empty or does not match a known cycle. Values naming
+        If the value is empty, is a float that is not a whole number (such as
+        ``2018.5``), or does not match a known cycle. Values naming
         a cycle CDC never released get a message saying where those data
         are: 2019, 2020, ``"2019-2020"``, and ``"K"`` (only inside the
         2017-March 2020 pre-pandemic ``P_`` files), and 2024,
@@ -307,8 +315,8 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
     if isinstance(value, NHANESCycle):
         return value
     _reject_bool(value, "NHANES cycle")
-    if isinstance(value, numbers.Integral):
-        return cycle_for_year(int(value))
+    if isinstance(value, (numbers.Integral, numbers.Real)):
+        return cycle_for_year(value)
 
     text = str(value).strip()
     if not text:
@@ -336,7 +344,9 @@ def normalize_cycle(value: str | int | NHANESCycle) -> NHANESCycle:
 
 def cycle_mask(
     values: pd.Series,
-    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+    cycles: (
+        str | int | float | NHANESCycle | Iterable[str | int | float | NHANESCycle]
+    ),
 ) -> pd.Series:
     """Return a boolean mask of rows whose cycle is one of ``cycles``.
 
@@ -380,7 +390,9 @@ def cycle_mask(
 
 def select_cycles(
     data: pd.DataFrame,
-    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+    cycles: (
+        str | int | float | NHANESCycle | Iterable[str | int | float | NHANESCycle]
+    ),
     *,
     cycle_id_column: str = "nhanes_cycle_id",
 ) -> pd.DataFrame:
@@ -416,14 +428,16 @@ def select_cycles(
 
 
 def _normalize_cycle_collection(
-    cycles: str | int | NHANESCycle | Iterable[str | int | NHANESCycle],
+    cycles: (
+        str | int | float | NHANESCycle | Iterable[str | int | float | NHANESCycle]
+    ),
 ) -> tuple[NHANESCycle, ...]:
-    if isinstance(cycles, (str, int, NHANESCycle)):
+    if isinstance(cycles, (str, numbers.Real, np.generic, NHANESCycle)):
         cycles = [cycles]
     return tuple(normalize_cycle(cycle) for cycle in cycles)
 
 
-def cycle_for_year(year: int | str) -> NHANESCycle:
+def cycle_for_year(year: int | float | str) -> NHANESCycle:
     """Return the continuous NHANES cycle that contains ``year``.
 
     Either year in a two-year cycle maps to the same cycle record, as in R
@@ -434,8 +448,8 @@ def cycle_for_year(year: int | str) -> NHANESCycle:
     Parameters
     ----------
     year
-        Survey year as an integer, a whole-number float, or a string of
-        ASCII digits.
+        Survey year as an integer, a whole-number float (NumPy integer and
+        float scalars included), or a string of ASCII digits.
 
     Returns
     -------
@@ -447,14 +461,14 @@ def cycle_for_year(year: int | str) -> NHANESCycle:
     TypeError
         If ``year`` is a boolean.
     ValueError
-        If ``year`` is not a whole number written with ASCII digits, or no
-        released continuous cycle contains it.
+        If ``year`` is not a whole number (for example ``2018.5``) or a
+        string of ASCII digits, or no released continuous cycle contains it.
     """
 
     _reject_bool(year, "NHANES survey year")
     if isinstance(year, numbers.Integral):
         year_int = int(year)
-    elif isinstance(year, float) and year.is_integer():
+    elif isinstance(year, (float, np.floating)) and float(year).is_integer():
         year_int = int(year)
     elif isinstance(year, str) and year.strip().isascii() and year.strip().isdigit():
         year_int = int(year.strip())

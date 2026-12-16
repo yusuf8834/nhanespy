@@ -215,15 +215,19 @@ what appears in the data:
 Do not compare the column to the string you passed in
 (`data["nhanes_cycle_id"] == "2017-2020"` matches nothing), and do not
 substring-match (`str.contains("2017")` also matches `2017-2018`). Use the
-helpers in `nhanespy.cycles`, which normalize every name before comparing:
+helpers `nhanespy.select_cycles` and `nhanespy.cycle_mask`, which normalize
+every name before comparing:
 
 ```python
-from nhanespy.cycles import cycle_mask, select_cycles
+import nhanespy as nh
 
-pre = select_cycles(result.data, "2017-2020")           # one cycle, any alias
-some = select_cycles(result.data, ["P", 2005])          # several cycles
-mask = cycle_mask(result.data["nhanes_cycle_id"], "P")  # boolean Series
+pre = nh.select_cycles(result.data, "2017-2020")           # one cycle, any alias
+some = nh.select_cycles(result.data, ["P", 2005])          # several cycles
+mask = nh.cycle_mask(result.data["nhanes_cycle_id"], "P")  # boolean Series
 ```
+
+Both are also importable from `nhanespy.cycles`, along with the rest of the
+cycle and table-name helpers.
 
 An unrecognized name raises `ValueError` rather than returning zero rows.
 
