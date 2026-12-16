@@ -44,6 +44,8 @@
   `search_public_tables("food security")` finds the `FSQ` tables.
 - Public table manifests skip the three "All Years" rows, which are links to
   web pages and used to appear as a table named `ALL YEARS`.
+- The `nh.get` examples in the quickstart and guides use 2017-2018, the cycle
+  the built-in catalog covers; they used 2015-2016 and failed.
 
 ## 0.4.0 (2026-12-16)
 

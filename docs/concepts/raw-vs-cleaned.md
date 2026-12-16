@@ -27,7 +27,7 @@ Use this path when you want:
 The dataset-builder and cleaning helpers aim for a more analysis-ready result:
 
 ```python
-df = nh.get(["RIDAGEYR", "BMXBMI"], cycles="2015-2016")
+df = nh.get(["RIDAGEYR", "BMXBMI"], cycles="2017-2018")
 ```
 
 This path depends on package metadata and is still more limited than raw public

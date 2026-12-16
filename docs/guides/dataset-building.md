@@ -10,7 +10,7 @@ import nhanespy as nh
 
 df = nh.get(
     variables=["RIDAGEYR", "RIAGENDR", "BMXBMI"],
-    cycles="2015-2016",
+    cycles="2017-2018",
 )
 ```
 
