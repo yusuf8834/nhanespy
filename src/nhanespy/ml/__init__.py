@@ -2,6 +2,7 @@
 
 from .sklearn import (
     TabularFeatureSpec,
+    build_native_tabular_pipeline,
     build_tabular_pipeline,
     infer_tabular_feature_spec,
     split_features_target,
@@ -10,6 +11,7 @@ from .sklearn import (
 
 __all__ = [
     "TabularFeatureSpec",
+    "build_native_tabular_pipeline",
     "build_tabular_pipeline",
     "infer_tabular_feature_spec",
     "split_features_target",

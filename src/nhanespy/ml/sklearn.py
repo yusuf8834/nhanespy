@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pandas as pd
+from sklearn.base import BaseEstimator, OneToOneFeatureMixin, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
@@ -139,6 +140,12 @@ def build_tabular_pipeline(
     -------
     sklearn.pipeline.Pipeline
         Pipeline with ``preprocessor`` and ``model`` steps.
+
+    See Also
+    --------
+    build_native_tabular_pipeline
+        Skips imputation, scaling, and one-hot encoding, for estimators that
+        handle missing values and categories themselves.
     """
 
     numeric_steps: list[tuple[str, object]] = [
@@ -171,6 +178,123 @@ def build_tabular_pipeline(
     return Pipeline([("preprocessor", preprocessor), ("model", estimator)])
 
 
+class _CategoryDtypeEncoder(OneToOneFeatureMixin, TransformerMixin, BaseEstimator):
+    """Cast columns to pandas ``category`` dtype with categories learned in ``fit``.
+
+    A plain ``astype("category")`` derives the categories from whichever rows it
+    is given. A prediction batch whose text column is entirely NaN then becomes a
+    float category, which ``HistGradientBoostingClassifier`` cannot compare with
+    the text categories it was fitted on. Values not seen in ``fit`` become
+    missing.
+    """
+
+    def fit(self, X: pd.DataFrame, y: object = None) -> _CategoryDtypeEncoder:
+        self.feature_names_in_ = X.columns.to_numpy(dtype=object)
+        self.n_features_in_ = X.shape[1]
+        # Going through object keeps pandas' nullable dtypes from leaving a
+        # ``pd.NA`` in the categories' dtype, which sklearn's encoders reject.
+        self.categories_ = {
+            column: pd.Categorical(X[column].astype(object)).categories
+            for column in X.columns
+        }
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                column: pd.Categorical.from_codes(
+                    categories.get_indexer(X[column].astype(object)),
+                    categories=categories,
+                )
+                for column, categories in self.categories_.items()
+            },
+            index=X.index,
+        )
+
+
+def build_native_tabular_pipeline(
+    estimator: object,
+    *,
+    feature_spec: TabularFeatureSpec,
+) -> Pipeline:
+    """Build a pipeline for estimators that handle missing values and categories.
+
+    Numeric columns reach the estimator unchanged, with their missing values.
+    Categorical columns, whether text or numeric codes, reach it as pandas
+    ``category`` columns, with missing values kept. Nothing is imputed, scaled,
+    or one-hot encoded. Columns not in ``feature_spec`` are dropped.
+
+    Parameters
+    ----------
+    estimator
+        Final sklearn-compatible estimator. It must accept missing values and
+        treat pandas ``category`` columns as categorical, as
+        ``HistGradientBoostingClassifier`` and ``HistGradientBoostingRegressor``
+        do with their default ``categorical_features="from_dtype"``.
+    feature_spec
+        Numeric and categorical feature columns.
+
+    Returns
+    -------
+    sklearn.pipeline.Pipeline
+        Pipeline with ``preprocessor`` and ``model`` steps.
+
+    See Also
+    --------
+    build_tabular_pipeline
+        Imputes and one-hot encodes, for estimators that need complete numeric
+        input.
+
+    Notes
+    -----
+    Categories are learned when the pipeline is fitted. A category first seen at
+    prediction time is passed to the estimator as missing.
+
+    An estimator that ignores the ``category`` dtype, including a histogram
+    gradient boosting model with ``categorical_features=None``, would read
+    numeric codes as amounts. Use :func:`build_tabular_pipeline` for those.
+
+    Histogram gradient boosting accepts at most ``max_bins`` (255 by default)
+    categories per column and raises ``ValueError`` in ``fit`` above that.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> from sklearn.ensemble import HistGradientBoostingClassifier
+    >>> from nhanespy.ml import TabularFeatureSpec, build_native_tabular_pipeline
+    >>> X = pd.DataFrame(
+    ...     {
+    ...         "BMXBMI": [22.5, None, 31.0, 27.4],
+    ...         "smoking": ["never", "former", None, "current"],
+    ...         "RIAGENDR": [1.0, 2.0, 2.0, None],
+    ...     }
+    ... )
+    >>> y = [0, 0, 1, 1]
+    >>> pipe = build_native_tabular_pipeline(
+    ...     HistGradientBoostingClassifier(random_state=30),
+    ...     feature_spec=TabularFeatureSpec(
+    ...         numeric=("BMXBMI",), categorical=("smoking", "RIAGENDR")
+    ...     ),
+    ... )
+    >>> pipe = pipe.fit(X, y, model__sample_weight=[1.0, 2.0, 1.5, 0.5])
+    >>> pipe.named_steps["model"].is_categorical_.tolist()
+    [False, True, True]
+    """
+
+    transformers: list[tuple[str, object, Sequence[str]]] = []
+    if feature_spec.numeric:
+        transformers.append(("numeric", "passthrough", feature_spec.numeric))
+    if feature_spec.categorical:
+        transformers.append(
+            ("categorical", _CategoryDtypeEncoder(), feature_spec.categorical)
+        )
+
+    preprocessor = ColumnTransformer(transformers=transformers, remainder="drop")
+    # The default NumPy output would lose the ``category`` dtype.
+    preprocessor.set_output(transform="pandas")
+    return Pipeline([("preprocessor", preprocessor), ("model", estimator)])
+
+
 def transformed_feature_names(pipeline: Pipeline) -> list[str]:
     """Return transformed feature names for a fitted tabular pipeline.
 
@@ -189,6 +313,7 @@ def transformed_feature_names(pipeline: Pipeline) -> list[str]:
 
 __all__ = [
     "TabularFeatureSpec",
+    "build_native_tabular_pipeline",
     "build_tabular_pipeline",
     "infer_tabular_feature_spec",
     "split_features_target",
