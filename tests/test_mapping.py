@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 
 import pandas as pd
 
+from nhanespy.cycles import NHANESCycle
 from nhanespy.mapping import (
     MappingEvidence,
     MappingKind,
@@ -145,6 +147,83 @@ class MappingValidationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "record 3 duplicates table mapping"):
             validate_mapping_records([*table_records, table_records[0]])
+
+    @staticmethod
+    def _records_for(
+        source_table: str, cycle: str | NHANESCycle, **kwargs: object
+    ) -> tuple[SourceTableMapping, SourceVariableMapping]:
+        """Return the same table and cycle as a table and a variable mapping."""
+
+        return (
+            SourceTableMapping("DEMO", cycle, source_table=source_table, **kwargs),
+            SourceVariableMapping(
+                "age",
+                cycle,
+                source_family="DEMO",
+                source_table=source_table,
+                source_variable="RIDAGEYR",
+                **kwargs,
+            ),
+        )
+
+    def test_source_table_of_another_cycle_is_rejected(self) -> None:
+        for source_table, cycle in (
+            ("P_DEMO", "2017-2018"),
+            ("DEMO_J", "2017-2020"),
+            ("DEMO_I", "2017-2018"),
+            ("Y_DEMO", "2011-2012"),
+            ("DEMO_J", "1999-2000"),
+            ("SSNH4THY", "2017-2018"),
+        ):
+            for record in self._records_for(source_table, cycle):
+                with self.subTest(record=record):
+                    with self.assertRaisesRegex(
+                        ValueError, f"record 1 maps {source_table} to "
+                    ):
+                        validate_mapping_records([record])
+
+    def test_prepandemic_table_is_not_a_second_2017_2018_table(self) -> None:
+        records = [
+            SourceTableMapping("DEMO", 2017),
+            SourceTableMapping("DEMO", 2017, source_table="P_DEMO"),
+        ]
+
+        with self.assertRaisesRegex(ValueError, "record 2 maps P_DEMO to 2017-2018"):
+            validate_mapping_records(records)
+
+    def test_source_table_without_conflicting_cycle_is_accepted(self) -> None:
+        own_cycle = NHANESCycle("my-2017", "My 2017", 2017, 2018, "J")
+        for source_table, cycle in (
+            ("P_DEMO", "2017-2020"),
+            ("DEMO", "1999-2000"),
+            ("SSNH4THY", "2001-2002"),
+            ("CHLMD_DR", "2005-2006"),
+            ("LABS_2017", "2017-2018"),
+            ("RXQ_DRUG", "2017-2018"),
+            ("CUSTOM_Z", "2017-2018"),
+            ("DEMO_J", own_cycle),
+        ):
+            for record in self._records_for(source_table, cycle):
+                with self.subTest(record=record), warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    validate_mapping_records([record])
+
+    def test_bare_table_name_in_later_cycle_warns_once(self) -> None:
+        with self.assertWarnsRegex(UserWarning, r"DEMO \(2017-2018\)\. ") as caught:
+            validate_mapping_records(self._records_for("DEMO", "2017-2018"))
+
+        self.assertEqual(len(caught.warnings), 1)
+
+    def test_gap_record_may_name_a_table_of_another_cycle(self) -> None:
+        validate_mapping_records(
+            self._records_for(
+                "P_DEMO",
+                "2017-2018",
+                status=MappingStatus.DEFERRED,
+                kind=MappingKind.DEFERRED,
+                reason="Only the pre-pandemic file has this variable.",
+            )
+        )
 
     def test_available_variable_requires_source_variable(self) -> None:
         records = [

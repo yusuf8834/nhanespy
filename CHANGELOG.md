@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `MetadataCatalog.get_variable` takes an optional `cycle`.
+
+### Changed
+
+- `validate_mapping_records`, and so cross-cycle builds and recipes, rejects an
+  available mapping whose source table belongs to another cycle, such as
+  `P_DEMO` mapped to 2017-2018. Its rows used to be labelled with the wrong
+  cycle. A bare table name such as `DEMO` mapped to a later cycle warns.
+
+### Fixed
+
+- `build_dataset(..., cycles=...)` finds a variable in the requested cycle when
+  the catalog lists it in several cycles.
+- `build_dataset` returns a variable requested twice in different case once, and
+  requesting `SEQN` next to other variables no longer loads an extra table,
+  which added rows to outer joins.
+
 ## 0.4.0 (2026-12-16)
 
 ### Added

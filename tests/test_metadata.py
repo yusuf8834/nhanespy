@@ -1,10 +1,12 @@
 """Tests for the Phase 1 metadata prototype."""
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import nhanespy
 from nhanespy.metadata import (
+    CycleMetadata,
     MetadataCatalog,
     MetadataNotFoundError,
     TableKeyMetadata,
@@ -37,6 +39,22 @@ class MetadataLookupTests(unittest.TestCase):
     def test_unknown_variable_raises_not_found_error(self) -> None:
         with self.assertRaises(MetadataNotFoundError):
             get_variable("NOT_A_VARIABLE")
+
+    def test_variable_lookup_by_cycle(self) -> None:
+        age_j = get_variable("RIDAGEYR")
+        cycle_i = CycleMetadata("2015-2016", 2015, 2016, "I")
+        table_i = replace(age_j.table, name="DEMO_I", cycle=cycle_i)
+        age_i = replace(age_j, table=table_i)
+        only_i = replace(age_i, name="ONLYI")
+        catalog = MetadataCatalog([age_i, only_i, age_j])
+
+        self.assertIs(catalog.get_variable("ridageyr", cycle="2015-2016"), age_i)
+        self.assertIs(catalog.get_variable("RIDAGEYR", cycle="2017-2018"), age_j)
+        self.assertIs(catalog.get_variable("RIDAGEYR"), age_j)
+        with self.assertRaisesRegex(MetadataNotFoundError, "not available in 2017"):
+            catalog.get_variable("ONLYI", cycle="2017-2018")
+        with self.assertRaisesRegex(MetadataNotFoundError, "Unknown NHANES variable"):
+            catalog.get_variable("NOPE", cycle="2017-2018")
 
     def test_table_lookup_returns_source_aware_metadata(self) -> None:
         catalog = get_default_catalog()

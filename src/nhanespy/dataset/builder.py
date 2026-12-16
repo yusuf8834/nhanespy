@@ -9,7 +9,12 @@ from pathlib import Path
 import pandas as pd
 
 from nhanespy.download import load_table
-from nhanespy.metadata import MetadataCatalog, TableMetadata, get_default_catalog
+from nhanespy.metadata import (
+    MetadataCatalog,
+    MetadataNotFoundError,
+    TableMetadata,
+    get_default_catalog,
+)
 from nhanespy.metadata.models import VariableMetadata
 
 from .diagnostics import frame_key_diagnostic, table_key_diagnostic
@@ -40,7 +45,15 @@ def _as_variable_names(variables: str | Sequence[str]) -> tuple[str, ...]:
     cleaned = tuple(name.strip() for name in names if name.strip())
     if not cleaned:
         raise ValueError("At least one NHANES variable is required")
-    return tuple(dict.fromkeys(cleaned))
+    # Catalog lookup ignores case, so "MCQ1" and "mcq1" are one request.
+    unique: dict[str, str] = {}
+    for name in cleaned:
+        unique.setdefault(name.upper(), name)
+    # Every table has the join key. Looking it up as well would load the table
+    # the catalog lists it under and add that table's rows to the join.
+    if len(unique) > 1:
+        unique.pop(JOIN_KEY, None)
+    return tuple(unique.values())
 
 
 def _normalize_cycle(cycles: str | Sequence[str] | None) -> str | None:
@@ -66,19 +79,21 @@ def _resolve_variables(
     catalog: MetadataCatalog,
     cycle: str | None,
 ) -> tuple[VariableMetadata, ...]:
-    resolved = tuple(
-        catalog.get_variable(name) for name in _as_variable_names(variables)
-    )
+    known = tuple(catalog.get_variable(name) for name in _as_variable_names(variables))
     if cycle is None:
-        return resolved
+        return known
 
-    unavailable = [
-        variable.name for variable in resolved if variable.table.cycle.name != cycle
-    ]
+    resolved: list[VariableMetadata] = []
+    unavailable: list[str] = []
+    for variable in known:
+        try:
+            resolved.append(catalog.get_variable(variable.name, cycle=cycle))
+        except MetadataNotFoundError:
+            unavailable.append(variable.name)
     if unavailable:
         joined = ", ".join(unavailable)
         raise DatasetBuildError(f"Variables are not available in {cycle}: {joined}")
-    return resolved
+    return tuple(resolved)
 
 
 def _with_shared_copies(
@@ -163,9 +178,14 @@ def build_dataset(
     Parameters
     ----------
     variables
-        Variable name or names to include in the output.
+        Variable name or names to include in the output. Case is ignored, and
+        a name given twice is returned once. ``SEQN`` is always in the output;
+        naming it next to other variables has no effect, and naming it alone
+        returns the participants of the table the catalog lists it under.
     cycles
-        Optional survey cycle. Phase 1 supports one cycle at a time.
+        Optional survey cycle. Phase 1 supports one cycle at a time. When
+        omitted, each variable comes from the last cycle the catalog lists for
+        it.
     catalog
         Optional metadata catalog. When omitted, the default prototype catalog
         is used.

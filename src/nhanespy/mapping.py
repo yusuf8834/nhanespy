@@ -15,6 +15,7 @@ mappings silently.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -22,7 +23,12 @@ from typing import Any
 
 import pandas as pd
 
-from nhanespy.cycles import NHANESCycle, normalize_cycle, table_name_for_cycle
+from nhanespy.cycles import (
+    NHANESCycle,
+    normalize_cycle,
+    parse_table_name,
+    table_name_for_cycle,
+)
 from nhanespy.cycles import table_source_family as cycle_table_source_family
 from nhanespy.download import normalize_table_name
 
@@ -150,6 +156,7 @@ class SourceTableMapping:
         Actual or expected NHANES table name for the cycle. When omitted,
         NHANESPy constructs it from ``source_family`` and ``cycle`` using the
         Phase 6 cycle helpers.
+        :func:`validate_mapping_records` rejects a table of another cycle.
     status
         Mapping status. Use unavailable, restricted, withdrawn, deferred, or
         error statuses to keep gaps visible instead of dropping rows.
@@ -219,6 +226,7 @@ class SourceVariableMapping:
         Actual or expected NHANES table that contains the source variable.
         If omitted and ``source_family`` is provided, the table name is
         constructed from the cycle helpers.
+        :func:`validate_mapping_records` rejects a table of another cycle.
     source_variable
         Primary source variable selected for this harmonized output. Leave this
         empty for unavailable, source-family-gap, or deferred records.
@@ -396,8 +404,15 @@ def validate_mapping_records(
     TypeError
         If any item is not a supported mapping record.
     ValueError
-        If records are empty, duplicated for the same cycle/output target, or
-        missing fields required by their status.
+        If records are empty, duplicated for the same cycle/output target,
+        missing fields required by their status, or pair a source table with a
+        cycle its name contradicts (see Notes).
+
+    Warns
+    -----
+    UserWarning
+        If a source table without any cycle marker, such as ``DEMO``, is
+        mapped to a cycle other than 1999-2000.
 
     Notes
     -----
@@ -409,6 +424,15 @@ def validate_mapping_records(
     match. One family may name two tables of a cycle (for example ``ALQY_F``
     and ``ALQY_F_R``), through table mappings or variable mappings alike;
     cross-cycle builds load both.
+
+    Builders label rows with the record's ``cycle``, so an available record
+    whose ``source_table`` belongs to another cycle would mislabel them.
+    ``P_DEMO`` (2017-March 2020) or ``DEMO_I`` (2015-2016) mapped to 2017-2018
+    is therefore an error. CDC uses bare names such as ``DEMO`` only for
+    1999-2000, but a custom table may have one too, so those only warn. Names
+    that match no CDC pattern, such as ``LABS_2017``, are accepted for any
+    cycle, as are records with an unavailable, deferred, or other gap status,
+    which are never loaded.
     """
 
     normalized_records = tuple(records)
@@ -418,6 +442,7 @@ def validate_mapping_records(
         raise ValueError("At least one mapping record is required")
 
     errors: list[str] = []
+    unmarked: list[str] = []
     table_keys: dict[tuple[str, str, str], int] = {}
     variable_keys: dict[tuple[str, str], int] = {}
     for index, record in enumerate(normalized_records, start=1):
@@ -430,9 +455,19 @@ def validate_mapping_records(
                 "mapping records must be SourceTableMapping or "
                 "SourceVariableMapping instances"
             )
+        _check_table_cycle(record, index, errors, unmarked)
 
     if errors:
         raise ValueError("Invalid mapping records: " + "; ".join(errors))
+    if unmarked:
+        warnings.warn(
+            "Source table name(s) without a cycle suffix are mapped to a later "
+            f"cycle: {', '.join(dict.fromkeys(unmarked))}. CDC uses such names "
+            "for 1999-2000 tables. Omit source_table and pass source_family to "
+            "get the cycle's own table name; ignore this for custom tables.",
+            UserWarning,
+            stacklevel=2,
+        )
 
 
 AVAILABLE_STATUSES = {
@@ -662,6 +697,35 @@ def _validate_variable_record(
         errors.append(
             f"record {index} describes a fallback mapping but has no fallback_variables"
         )
+
+
+def _check_table_cycle(
+    record: MappingRecord,
+    index: int,
+    errors: list[str],
+    unmarked: list[str],
+) -> None:
+    """Compare the cycle in an available record's table name with its cycle."""
+
+    if record.status not in AVAILABLE_STATUSES or not record.source_table:
+        return
+    try:
+        parsed = parse_table_name(record.source_table)
+    except ValueError:  # not a CDC-style name, so it says nothing about a cycle
+        return
+    # Suffixes identify cycles and, unlike cycle_id, also match custom records.
+    if parsed.cycle.suffix == record.cycle.suffix:
+        return
+    if parsed.mapping_kind == "underscore_not_suffix":
+        return
+    if parsed.mapping_kind == "no_suffix_1999":
+        unmarked.append(f"{record.source_table} ({record.cycle.label})")
+        return
+    errors.append(
+        f"record {index} maps {record.source_table} to {record.cycle.label}, but "
+        f"that table name belongs to {parsed.cycle.label}; change cycle or "
+        "source_table, or rename the table if it is a custom one"
+    )
 
 
 def _has_explanation(record: SourceTableMapping | SourceVariableMapping) -> bool:

@@ -51,6 +51,11 @@ class MetadataCatalog:
         repr=False,
         compare=False,
     )
+    _by_name_and_cycle: Mapping[tuple[str, str], VariableMetadata] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
     _tables_by_name: Mapping[str, TableMetadata] = field(
         init=False,
         repr=False,
@@ -70,15 +75,33 @@ class MetadataCatalog:
             "_by_name",
             {item.name.upper(): item for item in ordered},
         )
+        object.__setattr__(
+            self,
+            "_by_name_and_cycle",
+            {
+                (item.name.upper(), item.table.cycle.name.casefold()): item
+                for item in ordered
+            },
+        )
         object.__setattr__(self, "_tables_by_name", tables_by_name)
 
-    def get_variable(self, name: str) -> VariableMetadata:
+    def get_variable(
+        self,
+        name: str,
+        *,
+        cycle: str | None = None,
+    ) -> VariableMetadata:
         """Return metadata for an exact NHANES variable name.
 
         Parameters
         ----------
         name
             Variable name to look up. Matching is case-insensitive.
+        cycle
+            Optional survey cycle name, such as ``"2017-2018"``, matched as in
+            :meth:`search_variables`. Pass it when the catalog covers several
+            cycles: without it, the last record listed for ``name`` is
+            returned, whichever cycle that is.
 
         Returns
         -------
@@ -88,7 +111,8 @@ class MetadataCatalog:
         Raises
         ------
         MetadataNotFoundError
-            If the variable is not present in the current catalog.
+            If the variable is not present in the current catalog, or not in
+            ``cycle`` when one is given.
 
         Examples
         --------
@@ -98,9 +122,17 @@ class MetadataCatalog:
         """
 
         try:
-            return self._by_name[name.upper()]
+            latest = self._by_name[name.upper()]
         except KeyError as exc:
             raise MetadataNotFoundError(f"Unknown NHANES variable: {name}") from exc
+        if cycle is None:
+            return latest
+        try:
+            return self._by_name_and_cycle[name.upper(), cycle.casefold()]
+        except KeyError as exc:
+            raise MetadataNotFoundError(
+                f"NHANES variable {name} is not available in {cycle}"
+            ) from exc
 
     def get_table(self, name: str) -> TableMetadata:
         """Return metadata for an exact NHANES table name.

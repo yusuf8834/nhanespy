@@ -28,6 +28,24 @@ from nhanespy.mapping import (
 class CrossCycleParticipantBuilderTests(unittest.TestCase):
     """Verify repeated cross-sectional builds from fixture-backed tables."""
 
+    def test_build_rejects_source_table_of_another_cycle(self) -> None:
+        loader = mock.Mock()
+        for record in (
+            SourceTableMapping("DEMO", 2017, source_table="P_DEMO"),
+            SourceVariableMapping(
+                "age", 2017, source_table="P_DEMO", source_variable="RIDAGEYR"
+            ),
+        ):
+            for errors in ("raise", "ignore"):
+                with (
+                    self.subTest(record=record, errors=errors),
+                    self.assertRaisesRegex(ValueError, "maps P_DEMO to 2017-2018"),
+                ):
+                    build_cross_cycle_participant_table(
+                        mappings=[record], table_loader=loader, errors=errors
+                    )
+        loader.assert_not_called()
+
     def test_build_cross_cycle_participant_table_loads_and_annotates_cycles(
         self,
     ) -> None:

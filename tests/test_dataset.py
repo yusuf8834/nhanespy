@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -18,6 +19,7 @@ from nhanespy.dataset import (
     get,
 )
 from nhanespy.metadata import (
+    CycleMetadata,
     MetadataCatalog,
     MetadataNotFoundError,
     TableKeyMetadata,
@@ -141,6 +143,30 @@ class DatasetBuilderTests(unittest.TestCase):
         self.assertEqual(list(result.columns), ["SEQN"])
         self.assertEqual(result["SEQN"].tolist(), [1.0, 2.0])
 
+    def test_variable_requested_in_two_cases_is_returned_once(self) -> None:
+        loader = make_loader(
+            {"DEMO_J": pd.DataFrame({"SEQN": [1.0], "RIDAGEYR": [42.0]})}
+        )
+
+        result = build_dataset(["ridageyr", "RIDAGEYR"], table_loader=loader)
+
+        self.assertEqual(list(result.columns), ["SEQN", "RIDAGEYR"])
+
+    def test_seqn_request_does_not_load_another_table(self) -> None:
+        frames = {
+            "DEMO_J": pd.DataFrame({"SEQN": [1.0, 2.0, 3.0]}),
+            "BMX_J": pd.DataFrame({"SEQN": [2.0], "BMXBMI": [25.1]}),
+        }
+        for variables in (["SEQN", "BMXBMI"], ["BMXBMI", "seqn"]):
+            for join in ("outer", "left", "inner"):
+                with self.subTest(variables=variables, join=join):
+                    loader = make_loader(frames)
+                    result = build_dataset(variables, join=join, table_loader=loader)
+                    self.assertEqual(
+                        result.to_dict("list"), {"SEQN": [2.0], "BMXBMI": [25.1]}
+                    )
+                    self.assertEqual(loader.call_count, 1)
+
     def test_loader_receives_cache_options(self) -> None:
         loader = make_loader(
             {"DEMO_J": pd.DataFrame({"SEQN": [1.0], "RIDAGEYR": [42.0]})}
@@ -177,6 +203,44 @@ class DatasetBuilderTests(unittest.TestCase):
 
         with self.assertRaises(DatasetBuildError):
             build_dataset("RIDAGEYR", cycles="2015-2016", table_loader=loader)
+
+    def test_cycle_selects_the_record_of_that_cycle(self) -> None:
+        age_j = get_variable("RIDAGEYR")
+        table_i = replace(
+            age_j.table,
+            name="DEMO_I",
+            cycle=CycleMetadata("2015-2016", 2015, 2016, "I"),
+        )
+        age_i = replace(age_j, table=table_i)
+        frames = {
+            "DEMO_I": pd.DataFrame({"SEQN": [1.0], "RIDAGEYR": [10.0]}),
+            "DEMO_J": pd.DataFrame({"SEQN": [2.0], "RIDAGEYR": [20.0]}),
+        }
+
+        for records in ((age_i, age_j), (age_j, age_i)):
+            catalog = MetadataCatalog(records)
+            for cycle, table, age in (
+                ("2015-2016", "DEMO_I", 10.0),
+                ("2017-2018", "DEMO_J", 20.0),
+            ):
+                with self.subTest(first=records[0].table.name, cycle=cycle):
+                    loader = make_loader(frames)
+                    result = build_dataset(
+                        "RIDAGEYR", cycles=cycle, catalog=catalog, table_loader=loader
+                    )
+                    self.assertEqual(result["RIDAGEYR"].tolist(), [age])
+                    self.assertEqual(
+                        [call.args[0].name for call in loader.call_args_list], [table]
+                    )
+            with self.assertRaisesRegex(
+                DatasetBuildError, "not available in 2013-2014: RIDAGEYR"
+            ):
+                build_dataset(
+                    "RIDAGEYR",
+                    cycles="2013-2014",
+                    catalog=catalog,
+                    table_loader=make_loader(frames),
+                )
 
     def test_multiple_cycles_are_not_supported_yet(self) -> None:
         with self.assertRaises(DatasetBuildError):
