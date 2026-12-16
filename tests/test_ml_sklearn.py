@@ -365,11 +365,15 @@ class DefaultTabularPipelineTests(unittest.TestCase):
             "Int64_full": full.astype("Int64"),
             "boolean": (codes == 1).astype("boolean").mask(codes.isna()),
             "bool": codes == 1,
+            "datetime": pd.Series(pd.to_datetime(["2020-01-31", "2020-02-29"] * 15)),
+            "empty": pd.Series([np.nan] * 30),
         }
+        columns["datetime_category"] = columns["datetime"].astype("category")
         target = pd.Series([0, 1, 0, 1, 1, 0] * 5)
         # The names depend on which dtypes share the block: an Int64 code is
         # "1.0" on its own and "1" next to text.
-        blocks = [(name,) for name in columns if name != "bool"]
+        rejected_alone = ("bool", "datetime", "datetime_category", "empty")
+        blocks = [(name,) for name in columns if name not in rejected_alone]
         blocks += [
             ("text", "codes", "integer", "bool"),
             ("text", "Int64_full"),
@@ -377,17 +381,36 @@ class DefaultTabularPipelineTests(unittest.TestCase):
             ("category", "codes"),
             ("code_category", "Int64"),
             ("codes", "Int64", "boolean", "bool"),
+            ("text", "bool"),
+            ("codes", "bool"),
+            ("integer", "bool"),
+            ("boolean", "bool"),
+            ("text", "datetime", "bool"),
+            ("codes", "datetime_category"),
+            ("text", "empty"),
+            ("codes", "empty", "bool"),
         ]
         for block in blocks:
-            with self.subTest(categorical=block):
+            with self.subTest(categorical=block), warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
                 frame = pd.DataFrame({name: columns[name] for name in block})
                 self.assert_same_as_released(
                     frame, target, TabularFeatureSpec(numeric=(), categorical=block)
                 )
-        numeric = ("codes", "Int64", "boolean", "integer")
-        self.assert_same_as_released(
-            pd.DataFrame(columns), target, TabularFeatureSpec(numeric, ("text",))
-        )
+        for numeric in (
+            ("codes", "Int64", "boolean", "integer"),
+            ("bool",),
+            ("bool", "codes", "empty"),
+            ("boolean", "bool"),
+            ("datetime",),
+        ):
+            with self.subTest(numeric=numeric), warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                self.assert_same_as_released(
+                    pd.DataFrame(columns),
+                    target,
+                    TabularFeatureSpec(numeric, ("text",)),
+                )
 
 
 TEXT = ["a", "b", "a", "MISSING", "b", "a"]
@@ -560,6 +583,165 @@ class MissingMarkerTests(unittest.TestCase):
                     frame[[*NUMERIC, *CATEGORICAL]].isna().to_numpy(),
                 )
                 np.testing.assert_array_equal(pipeline.predict_proba(marked), expected)
+
+
+class BooleanAndDateColumnTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.target = [0, 1, 0, 1, 1, 0]
+        self.flag = pd.Series([True, False, True, True, False, True])
+        self.encoded_flag = np.column_stack([~self.flag, self.flag]).astype(float)
+        self.dates = pd.Series(
+            pd.to_datetime(["2020-01-31", "2020-02-29", "2020-01-31"] * 2)
+        )
+
+    def _fit(self, frame: pd.DataFrame, spec: TabularFeatureSpec | None = None):
+        spec = spec or infer_tabular_feature_spec(frame)
+        pipeline = build_tabular_pipeline(LogisticRegression(), feature_spec=spec)
+        return pipeline.fit(frame, self.target)
+
+    def test_inferred_spec_with_only_bool_columns_fits(self) -> None:
+        frame = pd.DataFrame({"x": self.flag, "z": ~self.flag})
+        pipeline = self._fit(frame)
+
+        self.assertEqual(
+            transformed_feature_names(pipeline),
+            [f"categorical__{name}" for name in ("x_False", "x_True")]
+            + [f"categorical__{name}" for name in ("z_False", "z_True")],
+        )
+        np.testing.assert_array_equal(
+            pipeline[:-1].transform(frame),
+            np.hstack([self.encoded_flag, self.encoded_flag[:, ::-1]]),
+        )
+        self.assertEqual(len(pipeline.predict(frame.head(1))), 1)
+
+    def test_bool_feature_names_depend_on_the_neighbouring_columns(self) -> None:
+        text = pd.Series(["a", "b"] * 3, dtype=object)
+        codes = pd.Series([1.0, 2.0, np.nan] * 2)
+        nullable = self.flag.astype("boolean")
+        for label, frame, names in (
+            ("alone", {"x": self.flag}, ["x_False", "x_True"]),
+            ("text", {"x": self.flag, "o": text}, ["x_False", "x_True"]),
+            ("codes", {"x": self.flag, "o": codes}, ["x_0.0", "x_1.0"]),
+            ("integers", {"x": self.flag, "o": [1, 2] * 3}, ["x_0", "x_1"]),
+            ("boolean", {"x": self.flag, "o": nullable}, ["x_0.0", "x_1.0"]),
+            ("boolean alone", {"x": nullable}, ["x_0.0", "x_1.0"]),
+        ):
+            with self.subTest(neighbour=label):
+                pipeline = self._fit(pd.DataFrame(frame))
+                self.assertEqual(
+                    transformed_feature_names(pipeline)[:2],
+                    [f"categorical__{name}" for name in names],
+                )
+
+    def test_bool_dtype_may_differ_between_fit_and_prediction(self) -> None:
+        dtypes = ("bool", "boolean", object, "float64", "category")
+        for fitted in dtypes:
+            pipeline = self._fit(pd.DataFrame({"x": self.flag.astype(fitted)}))
+            for predicted in dtypes:
+                with self.subTest(fitted=fitted, predicted=predicted):
+                    batch = pd.DataFrame({"x": self.flag.astype(predicted)})
+                    np.testing.assert_array_equal(
+                        pipeline[:-1].transform(batch), self.encoded_flag
+                    )
+        # A missing value turns a plain bool column into an object column.
+        pipeline = self._fit(pd.DataFrame({"x": self.flag}))
+        missing = pd.DataFrame({"x": pd.Series([np.nan, False], dtype=object)})
+        np.testing.assert_array_equal(
+            pipeline[:-1].transform(missing), [[0.0, 1.0], [1.0, 0.0]]
+        )
+
+    def test_numeric_bool_columns_are_zero_and_one(self) -> None:
+        spec = TabularFeatureSpec(numeric=("x",), categorical=())
+        pipeline = build_tabular_pipeline(
+            LogisticRegression(), feature_spec=spec, scale_numeric=False
+        )
+        frame = pd.DataFrame({"x": self.flag})
+        pipeline.fit(frame, self.target)
+        np.testing.assert_array_equal(
+            pipeline[:-1].transform(frame), self.encoded_flag[:, 1:]
+        )
+
+    def test_native_pipeline_passes_bool_columns_as_categories(self) -> None:
+        for dtype in ("bool", "boolean"):
+            frame = pd.DataFrame({"x": self.flag.astype(dtype)})
+            pipeline = build_native_tabular_pipeline(
+                _tree(), feature_spec=infer_tabular_feature_spec(frame)
+            ).fit(frame, self.target)
+            received = pipeline[:-1].transform(frame)["categorical__x"]
+            with self.subTest(dtype=dtype):
+                self.assertIsInstance(received.dtype, pd.CategoricalDtype)
+                self.assertEqual(received.tolist(), self.flag.tolist())
+
+    def test_dates_and_durations_are_encoded_next_to_any_dtype(self) -> None:
+        neighbours = {
+            "text": pd.Series(["a", "b"] * 3, dtype=object),
+            "codes": pd.Series([1.0, 2.0, np.nan] * 2),
+            "bool": self.flag,
+            "boolean": self.flag.astype("boolean"),
+        }
+        with_missing = self.dates.copy()
+        with_missing[3] = pd.NaT
+        columns = {
+            "datetime": with_missing,
+            "timezone": with_missing.dt.tz_localize("UTC"),
+            "category": with_missing.astype("category"),
+            "timedelta": with_missing - pd.Timestamp("2020-01-01"),
+            "period": with_missing.dt.to_period("D"),
+        }
+        is_first = np.array([1, 0, 1, 1, 0, 1], dtype=float)
+        for label, column in columns.items():
+            frames = [pd.DataFrame({"x": column})]
+            frames += [pd.DataFrame({"x": column, "o": o}) for o in neighbours.values()]
+            first = f"categorical__x_{column[0]}"
+            for frame in frames:
+                with self.subTest(column=label, block=frame.dtypes.to_dict()):
+                    pipeline = self._fit(frame)
+                    self.assertEqual(transformed_feature_names(pipeline)[0], first)
+                    np.testing.assert_array_equal(
+                        pipeline[:-1].transform(frame)[:, :2],
+                        np.column_stack([is_first, 1 - is_first]),
+                    )
+
+    def test_group_of_entirely_missing_columns_is_dropped(self) -> None:
+        age = pd.Series([20.0, 30.0, 40.0, 50.0, 60.0, 70.0])
+        empties = {
+            "float": pd.Series([np.nan] * 6),
+            "Int64": pd.Series([pd.NA] * 6, dtype="Int64"),
+            "object": pd.Series([None] * 6, dtype=object),
+            "datetime": pd.Series([pd.NaT] * 6, dtype="datetime64[ns]"),
+        }
+        frame = pd.DataFrame({"age": age, "sex": ["a", "b"] * 3, **empties})
+        empty = tuple(empties)
+        for spec, names in (
+            (TabularFeatureSpec(("age",), empty), ["numeric__age"]),
+            (
+                TabularFeatureSpec(empty, ("sex",)),
+                ["categorical__sex_a", "categorical__sex_b"],
+            ),
+        ):
+            with self.subTest(spec=spec):
+                with self.assertWarnsRegex(UserWarning, "float, Int64, object"):
+                    pipeline = self._fit(frame, spec)
+                self.assertEqual(transformed_feature_names(pipeline), names)
+                restored = pickle.loads(pickle.dumps(pipeline))
+                np.testing.assert_array_equal(
+                    restored.predict_proba(frame), pipeline.predict_proba(frame)
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    clone(pipeline).fit(frame, self.target)
+
+    def test_absent_column_still_raises_the_sklearn_error(self) -> None:
+        spec = TabularFeatureSpec(numeric=(), categorical=("absent",))
+        with self.assertRaisesRegex(ValueError, "columns? of the dataframe"):
+            self._fit(pd.DataFrame({"x": self.flag}), spec)
+
+    def test_set_output_works_with_bool_columns(self) -> None:
+        frame = pd.DataFrame({"x": self.flag})
+        pipeline = clone(self._fit(frame)).set_output(transform="pandas")
+        output = pipeline.fit(frame, self.target)[:-1].transform(frame)
+        self.assertEqual(output.columns.tolist(), transformed_feature_names(pipeline))
+        np.testing.assert_array_equal(output.to_numpy(), self.encoded_flag)
 
 
 if __name__ == "__main__":

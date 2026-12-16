@@ -7,8 +7,10 @@ responsibility of the estimator or caller configuration.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -149,6 +151,44 @@ def _to_array_with_nan(X: object) -> object:
     return array
 
 
+def _categories_to_array_with_nan(X: object) -> object:
+    """Convert categorical columns to one array ``SimpleImputer`` accepts.
+
+    ``SimpleImputer`` rejects boolean, datetime, and timedelta arrays, and some
+    dtypes, such as datetime and float, have no common NumPy dtype. Those blocks
+    are converted value by value instead, as happens to any block that holds a
+    text column. Every other block keeps the conversion, and so the one-hot
+    names, of ``_to_array_with_nan``.
+    """
+
+    try:
+        array = _to_array_with_nan(X)
+    except (TypeError, ValueError):
+        pass
+    else:
+        if array.dtype.kind not in "bmM":
+            return array
+    return _to_array_with_nan(X.astype(object))
+
+
+def _observed_columns(X: pd.DataFrame, *, columns: Sequence[str]) -> list[str]:
+    """Return ``columns``, or no columns when all of them are entirely missing.
+
+    ``SimpleImputer`` drops entirely missing columns, and the encoder and scaler
+    after it raise an error when none are left.
+    """
+
+    if all(name in X and X[name].isna().all() for name in columns):
+        warnings.warn(
+            "Skipping features without any observed values: "
+            + ", ".join(map(str, columns)),
+            UserWarning,
+            stacklevel=2,
+        )
+        return []
+    return list(columns)
+
+
 def _replace_na_in_object_columns(X: pd.DataFrame) -> pd.DataFrame:
     """Replace missing values in object columns with ``np.nan``.
 
@@ -164,11 +204,10 @@ def _replace_na_in_object_columns(X: pd.DataFrame) -> pd.DataFrame:
     return X
 
 
-def _missing_to_nan_step() -> tuple[str, FunctionTransformer]:
-    return (
-        "missing",
-        FunctionTransformer(_to_array_with_nan, feature_names_out="one-to-one"),
-    )
+def _missing_to_nan_step(
+    convert: Callable[[object], object],
+) -> tuple[str, FunctionTransformer]:
+    return "missing", FunctionTransformer(convert, feature_names_out="one-to-one")
 
 
 def build_tabular_pipeline(
@@ -205,25 +244,41 @@ def build_tabular_pipeline(
     columns are imputed with the median and categorical columns with the most
     frequent value, so a missing value never becomes a category of its own. A
     column with no observed value in ``fit`` is dropped.
+
+    A true/false categorical column ``x`` gives the features ``x_False`` and
+    ``x_True``, both on its own and next to text columns. When the categorical
+    columns are all numeric, boolean, or nullable ``boolean``, and not all plain
+    ``bool``, they are converted to numbers together and the names are ``x_0.0``
+    and ``x_1.0`` (``x_0`` and ``x_1`` next to integers without missing values).
+
+    Datetime and timedelta categorical columns get one feature per distinct
+    value, such as ``x_2020-01-31 00:00:00``. Convert them to a number, or to a
+    coarser value such as the year, when that is not what you want.
     """
 
     numeric_steps: list[tuple[str, object]] = [
-        _missing_to_nan_step(),
+        _missing_to_nan_step(_to_array_with_nan),
         ("imputer", SimpleImputer(strategy="median")),
     ]
     if scale_numeric:
         numeric_steps.append(("scaler", StandardScaler()))
 
-    transformers: list[tuple[str, object, Sequence[str]]] = []
+    transformers: list[tuple[str, object, Callable[[pd.DataFrame], list[str]]]] = []
     if feature_spec.numeric:
-        transformers.append(("numeric", Pipeline(numeric_steps), feature_spec.numeric))
+        transformers.append(
+            (
+                "numeric",
+                Pipeline(numeric_steps),
+                partial(_observed_columns, columns=feature_spec.numeric),
+            )
+        )
     if feature_spec.categorical:
         transformers.append(
             (
                 "categorical",
                 Pipeline(
                     [
-                        _missing_to_nan_step(),
+                        _missing_to_nan_step(_categories_to_array_with_nan),
                         ("imputer", SimpleImputer(strategy="most_frequent")),
                         (
                             "encoder",
@@ -231,7 +286,7 @@ def build_tabular_pipeline(
                         ),
                     ]
                 ),
-                feature_spec.categorical,
+                partial(_observed_columns, columns=feature_spec.categorical),
             )
         )
 

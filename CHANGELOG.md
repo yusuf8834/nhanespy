@@ -8,6 +8,10 @@
   cache that later calls use as a complete table or page. Dropped connections
   are retried, and XPT files are streamed to disk. Partial files left by older
   versions are not detected; pass `overwrite=True` to replace one.
+- `build_tabular_pipeline` accepts categorical columns that are all plain
+  `bool`, and datetime or timedelta ones next to any other dtype. It also fits
+  when every numeric or every categorical column is entirely missing; those
+  columns are dropped with a warning.
 
 ## 0.5.0 (2026-12-16)
 
