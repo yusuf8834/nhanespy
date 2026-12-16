@@ -123,6 +123,29 @@ class MappingValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicates table mapping"):
             validate_mapping_records(records)
 
+    def test_one_family_may_name_two_tables_of_a_cycle(self) -> None:
+        tables = ("ALQY_F", "ALQY_F_R")
+        table_records = [
+            SourceTableMapping("ALQY", 2009, source_table=table) for table in tables
+        ]
+        variable_records = [
+            SourceVariableMapping(
+                f"alcohol_{table}", 2009, source_table=table, source_variable="ALQ010"
+            )
+            for table in tables
+        ]
+        self.assertEqual(
+            {record.source_family for record in (*table_records, *variable_records)},
+            {"ALQY"},
+        )
+
+        validate_mapping_records(table_records)
+        validate_mapping_records(variable_records)
+        validate_mapping_records([*table_records, *variable_records])
+
+        with self.assertRaisesRegex(ValueError, "record 3 duplicates table mapping"):
+            validate_mapping_records([*table_records, table_records[0]])
+
     def test_available_variable_requires_source_variable(self) -> None:
         records = [
             SourceVariableMapping("age_years", 2017, source_family="DEMO"),

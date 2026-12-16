@@ -473,6 +473,17 @@ class SharedColumnTests(unittest.TestCase):
         self.assertIn("RHD018__P_MCQ", result.data.columns)
         self.assertIn("RHD018__P_RHQ", result.data.columns)
 
+        # Table mappings may do the same and give the same table.
+        with self.assertWarns(SharedColumnWarning):
+            from_tables = build_cross_cycle_participant_table(
+                [
+                    SourceTableMapping("RH", "2017-2020", source_table=table)
+                    for table in tables
+                ],
+                table_loader=tables,
+            )
+        pd.testing.assert_frame_equal(from_tables.data, result.data)
+
 
 class MergeErrorTests(unittest.TestCase):
     """Merge failures follow ``errors`` like load failures do."""

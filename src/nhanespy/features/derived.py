@@ -307,6 +307,8 @@ def add_oscillometric_blood_pressure_averages(
     NHANES pre-pandemic ``P_BPXO`` stores up to three oscillometric systolic,
     diastolic, and pulse readings per participant. This helper keeps the source
     readings unchanged and appends row-wise means for participant-level modeling.
+    It reads only the oscillometric columns, so rows measured by auscultation
+    get missing values; use :func:`add_blood_pressure_averages` for those.
 
     Returns
     -------
@@ -343,8 +345,18 @@ def derive_oscillometric_blood_pressure_averages(
     systolic_columns: Sequence[str] = ("BPXOSY1", "BPXOSY2", "BPXOSY3"),
     diastolic_columns: Sequence[str] = ("BPXODI1", "BPXODI2", "BPXODI3"),
     pulse_columns: Sequence[str] = ("BPXOPLS1", "BPXOPLS2", "BPXOPLS3"),
-    systolic_fallback_columns: Sequence[str] = ("BPXSY1", "BPXSY2", "BPXSY3"),
-    diastolic_fallback_columns: Sequence[str] = ("BPXDI1", "BPXDI2", "BPXDI3"),
+    systolic_fallback_columns: Sequence[str] = (
+        "BPXSY1",
+        "BPXSY2",
+        "BPXSY3",
+        "BPXSY4",
+    ),
+    diastolic_fallback_columns: Sequence[str] = (
+        "BPXDI1",
+        "BPXDI2",
+        "BPXDI3",
+        "BPXDI4",
+    ),
     pulse_fallback_columns: Sequence[str] = ("BPXPLS",),
     min_count: int = 1,
     errors: Literal["ignore", "raise"] = "ignore",
@@ -363,54 +375,159 @@ def derive_oscillometric_blood_pressure_averages(
     systolic_columns, diastolic_columns, pulse_columns
         Preferred oscillometric measurement columns.
     systolic_fallback_columns, diastolic_fallback_columns, pulse_fallback_columns
-        Alternative auscultatory or pulse columns used when preferred columns
-        are absent. The pulse fallback is ``BPXPLS`` (60-second pulse rate);
-        ``BPXPULS`` is a regular/irregular code and is not a pulse rate.
+        Alternative auscultatory or pulse columns used for rows without
+        usable preferred readings. The fourth readings (``BPXSY4``,
+        ``BPXDI4``) may be absent from ``frame``; the others are needed for
+        the fallback. The pulse fallback is ``BPXPLS`` (60-second pulse
+        rate); ``BPXPULS`` is a regular/irregular code and is not a pulse
+        rate.
     min_count
-        Minimum nonmissing measurements required per output.
+        Minimum number of valid readings required per output.
     errors
-        Missing-source behavior passed to :func:`derive_row_mean_feature`.
+        ``"ignore"`` reports an output whose preferred and fallback columns
+        are both missing as skipped and does not add it. ``"raise"`` raises
+        ``KeyError`` instead.
 
     Returns
     -------
     DerivedFeatureResult
         DataFrame copy with derived columns when possible and a report row per
-        output.
+        output. ``used_fallback_variables`` is set when at least one row of
+        that output came from the fallback columns, and ``message`` counts
+        those rows.
 
     Notes
     -----
-    The helper preserves raw readings. Fallback columns may differ in
-    measurement protocol, so the report marks them explicitly. Fallback is
-    decided per column set for the whole frame, not per row, and zero
-    readings are averaged as recorded. For a cross-cycle frame without
-    mapping records, use :func:`add_blood_pressure_averages`.
+    The helper preserves raw readings. The column set is chosen per row, and
+    all three outputs of a row come from that one set: the preferred columns,
+    unless the row has no valid preferred systolic mean and either has a
+    valid fallback one or has no preferred readings at all. Readings below 1
+    (auscultatory diastolic readings can be recorded as 0) are treated as
+    missing.
+
+    The output columns do not say which device a row came from, and the two
+    devices do not measure identically. Use
+    :func:`add_blood_pressure_averages` to get a method column, or for a
+    cross-cycle frame without mapping records.
     """
 
-    result = frame.copy()
-    reports: list[pd.DataFrame] = []
+    if errors not in {"ignore", "raise"}:
+        raise ValueError("errors must be 'ignore' or 'raise'")
+
     caveats = (
         "Blood-pressure protocols and source names can differ across cycles.",
         "Fallback columns require protocol review before pooling cycles.",
     )
-    for output_name, columns, fallback_columns in (
-        (systolic_name, systolic_columns, systolic_fallback_columns),
-        (diastolic_name, diastolic_columns, diastolic_fallback_columns),
-        (pulse_name, pulse_columns, pulse_fallback_columns),
-    ):
-        derived = derive_row_mean_feature(
-            result,
-            output_name=output_name,
-            columns=columns,
-            mappings=mappings,
-            fallback_columns=fallback_columns,
-            min_count=min_count,
-            helper_name="derive_oscillometric_blood_pressure_averages",
+    specs = [
+        DerivedFeatureSpec(
+            name=output_name,
+            output_columns=(output_name,),
+            required_variables=_normalize_text_tuple(columns, uppercase=True),
+            source_mappings=tuple(mappings),
+            fallback_variables=_normalize_text_tuple(fallback_columns, uppercase=True),
+            helper="derive_oscillometric_blood_pressure_averages",
             caveats=caveats,
-            errors=errors,
         )
-        result = derived.data
-        reports.append(derived.report)
+        for output_name, columns, fallback_columns in (
+            (systolic_name, systolic_columns, systolic_fallback_columns),
+            (diastolic_name, diastolic_columns, diastolic_fallback_columns),
+            (pulse_name, pulse_columns, pulse_fallback_columns),
+        )
+    ]
+
+    preferred_means: list[pd.Series] = []
+    fallback_means: list[pd.Series] = []
+    for spec in specs:
+        _, missing = _available_missing(frame, spec.required_variables)
+        preferred_means.append(
+            _valid_reading_mean(
+                frame,
+                () if missing else spec.required_variables,
+                min_count=min_count,
+            )
+        )
+        fallback_means.append(
+            _valid_reading_mean(
+                frame,
+                () if _missing_fallback(frame, spec) else spec.fallback_variables,
+                min_count=min_count,
+            )
+        )
+    use_fallback = ~_use_preferred_device(preferred_means, fallback_means)
+
+    result = frame.copy()
+    reports: list[pd.DataFrame] = []
+    for spec, preferred_mean, fallback_mean in zip(
+        specs, preferred_means, fallback_means, strict=True
+    ):
+        available, missing = _available_missing(frame, spec.required_variables)
+        missing_fallback = _missing_fallback(frame, spec)
+        has_fallback = bool(spec.fallback_variables) and not missing_fallback
+        used: tuple[str, ...] = ()
+        used_fallbacks: tuple[str, ...] = ()
+        status = "derived"
+        message: str | None = None
+
+        if missing and not has_fallback:
+            status = "skipped_missing_sources"
+            message = "Missing source variables: " + ", ".join(missing)
+            if spec.fallback_variables:
+                message += "; missing fallback variables: " + ", ".join(
+                    missing_fallback
+                )
+            if errors == "raise":
+                raise KeyError(message)
+        else:
+            output = preferred_mean.where(~use_fallback, fallback_mean)
+            result[spec.name] = output
+            fallback_rows = int((use_fallback & fallback_mean.notna()).sum())
+            if not missing:
+                used = spec.required_variables
+            if missing or fallback_rows:
+                used_fallbacks, _ = _available_missing(frame, spec.fallback_variables)
+                used += used_fallbacks
+                status = "derived_with_fallback"
+                message = (
+                    "Preferred source variables missing; fallback variables used."
+                    if missing
+                    else f"Fallback variables used for {fallback_rows} of "
+                    f"{len(frame)} rows without usable preferred readings."
+                )
+            if output.isna().all():
+                status = "derived_all_missing_output"
+                message = "Derived output is entirely missing after applying min_count."
+
+        reports.append(
+            _derived_feature_report(
+                spec,
+                status=status,
+                available_variables=available,
+                missing_variables=missing,
+                used_variables=used,
+                used_fallback_variables=used_fallbacks,
+                message=message,
+            )
+        )
     return DerivedFeatureResult(result, _concat_reports(reports))
+
+
+# The fourth auscultatory reading is only taken when an earlier one was
+# interrupted, so a frame without these columns can still use the fallback.
+_OPTIONAL_FALLBACK_COLUMNS = frozenset({"BPXSY4", "BPXDI4"})
+
+
+def _missing_fallback(
+    frame: pd.DataFrame,
+    spec: DerivedFeatureSpec,
+) -> tuple[str, ...]:
+    """Return the fallback columns whose absence rules out the fallback."""
+
+    available, missing = _available_missing(frame, spec.fallback_variables)
+    if not available:
+        return missing
+    return tuple(
+        column for column in missing if column not in _OPTIONAL_FALLBACK_COLUMNS
+    )
 
 
 _AUSCULTATORY_BLOOD_PRESSURE_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -457,20 +574,21 @@ def add_blood_pressure_averages(
         contain at least one systolic reading column of either device. Other
         reading columns may be absent and are treated as missing.
     prefer
-        Device used when a row has valid systolic readings from both devices,
-        which happens in 2017-2018 when ``BPX_J`` and ``BPXO_J`` are both
-        loaded. ``"oscillometric"`` (default) matches 2017-March 2020 and
-        later cycles; use ``"auscultatory"`` to match 1999-2016 instead.
+        Device used when a row has valid systolic readings from both devices
+        (or from neither, but other valid readings from both), which happens
+        in 2017-2018 when ``BPX_J`` and ``BPXO_J`` are both loaded.
+        ``"oscillometric"`` (default) matches 2017-March 2020 and later
+        cycles; use ``"auscultatory"`` to match 1999-2016 instead.
     systolic_name, diastolic_name, pulse_name
         Output columns for the mean systolic BP (mm Hg), mean diastolic BP
         (mm Hg), and mean pulse (beats per minute).
     method_name
         Output column naming the device each row's averages came from:
         ``"oscillometric"``, ``"auscultatory"``, or missing when the row has
-        no usable systolic readings.
+        no usable readings.
     min_count
-        Minimum number of valid systolic readings a device needs for a row to
-        use it, and minimum number of valid readings for each output mean.
+        Minimum number of valid readings for each mean. A mean with fewer is
+        missing and does not count when the device is chosen.
 
     Returns
     -------
@@ -498,9 +616,11 @@ def add_blood_pressure_averages(
       ``BPXOPLS1``-``BPXOPLS3`` (device pulse).
 
     Each output is the mean of the valid readings of the chosen device. The
-    device is chosen per row from its systolic readings, and all three
-    outputs come from that one device; devices are never mixed within a
-    row. CDC documents that auscultatory diastolic BP "can be zero". Readings
+    device is chosen per row from its systolic readings, or from its
+    diastolic and pulse readings when neither device has a usable systolic
+    mean, so a row with only a pulse keeps it. All three outputs come from
+    that one device; devices are never mixed within a row.
+    CDC documents that auscultatory diastolic BP "can be zero". Readings
     below 1 (zero, or the ~5.4e-79 value that some readers and frames loaded
     elsewhere hold for zero) are treated as missing, following Health,
     United States ("Blood pressure readings of 0 mm Hg are not included in
@@ -562,8 +682,13 @@ def add_blood_pressure_averages(
         for device, measures in devices.items()
     }
     other = "auscultatory" if prefer == "oscillometric" else "oscillometric"
-    use_preferred = averages[prefer]["systolic"].notna()
-    use_other = ~use_preferred & averages[other]["systolic"].notna()
+    use_preferred = _use_preferred_device(
+        list(averages[prefer].values()), list(averages[other].values())
+    )
+    has_average = {
+        device: pd.concat(means, axis=1).notna().any(axis=1)
+        for device, means in averages.items()
+    }
 
     result = frame.copy()
     for measure, name in (
@@ -571,16 +696,33 @@ def add_blood_pressure_averages(
         ("diastolic", diastolic_name),
         ("pulse", pulse_name),
     ):
-        result[name] = (
-            averages[prefer][measure]
-            .where(use_preferred)
-            .fillna(averages[other][measure].where(use_other))
+        result[name] = averages[prefer][measure].where(
+            use_preferred, averages[other][measure]
         )
     method = pd.Series(pd.NA, index=frame.index, dtype="string")
-    method[use_preferred] = prefer
-    method[use_other] = other
+    method[use_preferred & has_average[prefer]] = prefer
+    method[~use_preferred & has_average[other]] = other
     result[method_name] = method
     return result
+
+
+def _use_preferred_device(
+    preferred: Sequence[pd.Series],
+    other: Sequence[pd.Series],
+) -> pd.Series:
+    """Return which rows take their averages from the preferred device.
+
+    Both arguments hold a device's systolic, diastolic, and pulse means, in
+    that order. Systolic means decide first; rows without one from either
+    device use the preferred device if it has a diastolic or pulse mean.
+    """
+
+    preferred_systolic, preferred_diastolic, preferred_pulse = (
+        means.notna() for means in preferred
+    )
+    return preferred_systolic | (
+        other[0].isna() & (preferred_diastolic | preferred_pulse)
+    )
 
 
 def _valid_reading_mean(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -10,7 +11,12 @@ from unittest.mock import Mock
 import pandas as pd
 
 import nhanespy
-from nhanespy.dataset import DatasetBuildError, build_dataset, get
+from nhanespy.dataset import (
+    DatasetBuildError,
+    SharedColumnWarning,
+    build_dataset,
+    get,
+)
 from nhanespy.metadata import (
     MetadataCatalog,
     MetadataNotFoundError,
@@ -291,6 +297,97 @@ class DatasetBuilderTests(unittest.TestCase):
                 table_loader=loader,
             )
         loader.assert_not_called()
+
+    @staticmethod
+    def _shared_variable_catalog(
+        *extra: tuple[str, str],
+        rhq_key_known: bool = True,
+    ) -> MetadataCatalog:
+        base = get_variable("BMXBMI").table
+        safe_key = TableKeyMetadata(("SEQN",))
+        tables = {
+            "MCQ_J": table_variant(base, name="MCQ_J", table_key=safe_key),
+            "RHQ_J": table_variant(
+                base,
+                name="RHQ_J",
+                table_key=safe_key if rhq_key_known else None,
+            ),
+        }
+        return MetadataCatalog(
+            VariableMetadata(
+                name=name,
+                description=name,
+                table=tables[table],
+                data_type="numeric",
+            )
+            for name, table in (
+                ("RHD018", "MCQ_J"),
+                ("MCQ300C", "MCQ_J"),
+                ("RHD018", "RHQ_J"),
+                ("RHQ010", "RHQ_J"),
+                *extra,
+            )
+        )
+
+    @staticmethod
+    def _shared_variable_frames() -> dict[str, pd.DataFrame]:
+        return {
+            "MCQ_J": pd.DataFrame(
+                {"SEQN": [1.0, 2.0], "RHD018": [3.0, 4.0], "MCQ300C": [1.0, 2.0]}
+            ),
+            "RHQ_J": pd.DataFrame(
+                {"SEQN": [1.0, 2.0], "RHD018": [8.0, 9.0], "RHQ010": [12.0, 13.0]}
+            ),
+        }
+
+    def test_variable_in_two_tables_is_returned_once_per_table(self) -> None:
+        with self.assertWarnsRegex(SharedColumnWarning, r"RHD018 \(MCQ_J, RHQ_J\)"):
+            result = build_dataset(
+                ["MCQ300C", "RHD018", "RHQ010"],
+                catalog=self._shared_variable_catalog(),
+                table_loader=make_loader(self._shared_variable_frames()),
+            )
+
+        self.assertEqual(
+            result.to_dict("list"),
+            {
+                "SEQN": [1.0, 2.0],
+                "MCQ300C": [1.0, 2.0],
+                "RHD018__MCQ_J": [3.0, 4.0],
+                "RHD018__RHQ_J": [8.0, 9.0],
+                "RHQ010": [12.0, 13.0],
+            },
+        )
+
+    def test_unrequested_shared_variable_changes_nothing(self) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SharedColumnWarning)
+            result = build_dataset(
+                ["MCQ300C", "RHQ010"],
+                catalog=self._shared_variable_catalog(),
+                table_loader=make_loader(self._shared_variable_frames()),
+            )
+
+        self.assertEqual(result.columns.tolist(), ["SEQN", "MCQ300C", "RHQ010"])
+
+    def test_shared_variable_in_unsafe_table_raises(self) -> None:
+        with self.assertRaisesRegex(DatasetBuildError, "RHQ_J has no table-key"):
+            build_dataset(
+                "RHD018",
+                catalog=self._shared_variable_catalog(rhq_key_known=False),
+                table_loader=make_loader(self._shared_variable_frames()),
+            )
+
+    def test_shared_variable_name_collision_raises(self) -> None:
+        frames = self._shared_variable_frames()
+        frames["MCQ_J"]["RHD018__RHQ_J"] = 0.0
+
+        with self.assertRaisesRegex(DatasetBuildError, "already has that name"):
+            build_dataset(
+                ["RHD018", "RHD018__RHQ_J"],
+                catalog=self._shared_variable_catalog(("RHD018__RHQ_J", "MCQ_J")),
+                table_loader=make_loader(frames),
+            )
 
     def test_invalid_join_strategy_raises_value_error(self) -> None:
         with self.assertRaises(ValueError):

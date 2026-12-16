@@ -404,6 +404,11 @@ def validate_mapping_records(
     Validation is intentionally conservative. A cross-cycle recipe should have
     one explicit decision per harmonized variable and cycle; fallback variables
     belong in the record rather than as duplicate rows.
+
+    Table mappings are duplicates when family, cycle, and source table all
+    match. One family may name two tables of a cycle (for example ``ALQY_F``
+    and ``ALQY_F_R``), through table mappings or variable mappings alike;
+    cross-cycle builds load both.
     """
 
     normalized_records = tuple(records)
@@ -413,7 +418,7 @@ def validate_mapping_records(
         raise ValueError("At least one mapping record is required")
 
     errors: list[str] = []
-    table_keys: dict[tuple[str, str], int] = {}
+    table_keys: dict[tuple[str, str, str], int] = {}
     variable_keys: dict[tuple[str, str], int] = {}
     for index, record in enumerate(normalized_records, start=1):
         if isinstance(record, SourceTableMapping):
@@ -591,10 +596,14 @@ def _dataframe_columns(*, include_evidence: bool) -> list[str]:
 def _validate_table_record(
     record: SourceTableMapping,
     index: int,
-    seen: dict[tuple[str, str], int],
+    seen: dict[tuple[str, str, str], int],
     errors: list[str],
 ) -> None:
-    key = (record.source_family.casefold(), record.cycle.cycle_id)
+    key = (
+        record.source_family.casefold(),
+        record.cycle.cycle_id,
+        str(record.source_table),
+    )
     if key in seen:
         errors.append(
             f"record {index} duplicates table mapping from record {seen[key]} "

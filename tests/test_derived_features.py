@@ -434,6 +434,42 @@ def test_add_blood_pressure_averages_does_not_mix_devices_within_a_row() -> None
     assert pd.isna(result["BP_PULSE_AVG"].iloc[0])
 
 
+def test_add_blood_pressure_averages_keeps_rows_without_systolic() -> None:
+    nan = float("nan")
+    frame = pd.DataFrame(
+        {
+            # 1: auscultatory pulse only; 2: auscultatory diastolic only;
+            # 3: oscillometric pulse only; 4: pulse from both devices;
+            # 5: oscillometric pulse, but auscultatory systolic; 6: nothing
+            # valid (zero diastolic).
+            "BPXSY1": [nan, nan, nan, nan, 120.0, nan],
+            "BPXDI1": [nan, 70.0, nan, nan, 80.0, 0.0],
+            "BPXPLS": [60.0, nan, nan, 64.0, 66.0, nan],
+            "BPXOSY1": [nan] * 6,
+            "BPXOPLS1": [nan, nan, 72.0, 74.0, 76.0, nan],
+        }
+    )
+
+    default = add_blood_pressure_averages(frame)
+    auscultatory = add_blood_pressure_averages(frame, prefer="auscultatory")
+
+    assert default["BP_PULSE_AVG"].fillna(-1).tolist() == [60, -1, 72, 74, 66, -1]
+    assert default["BP_DIASTOLIC_AVG"].fillna(-1).tolist() == [-1, 70, -1, -1, 80, -1]
+    assert default["BP_SYSTOLIC_AVG"].fillna(-1).tolist() == [-1, -1, -1, -1, 120, -1]
+    assert default["BP_METHOD"].fillna("none").tolist() == [
+        "auscultatory",
+        "auscultatory",
+        "oscillometric",
+        "oscillometric",
+        "auscultatory",
+        "none",
+    ]
+    # ``prefer`` decides only row 4, which has a pulse from both devices.
+    assert auscultatory["BP_PULSE_AVG"].fillna(-1).tolist() == [60, -1, 72, 64, 66, -1]
+    assert auscultatory["BP_METHOD"].iloc[3] == "auscultatory"
+    assert auscultatory["BP_METHOD"].iloc[2] == "oscillometric"
+
+
 def test_add_blood_pressure_averages_min_count_and_single_device_frames() -> None:
     frame = pd.DataFrame(
         {"BPXOSY1": [118.0, 120.0], "BPXOSY2": [122.0, None], "BPXODI1": [70, 72]}
@@ -479,3 +515,89 @@ def test_derive_oscillometric_blood_pressure_pulse_fallback_uses_bpxpls() -> Non
     assert result.data["BPXOPLS_AVG"].tolist() == [64.0, 88.0]
     pulse_report = result.report.set_index("feature").loc["BPXOPLS_AVG"]
     assert pulse_report["used_fallback_variables"] == "BPXPLS"
+
+
+def _derive_bp(frame: pd.DataFrame, **kwargs: object) -> DerivedFeatureResult:
+    mapping = _mapping("blood_pressure", ("BPXOSY1",), fallback_variables=("BPXSY1",))
+    return derive_oscillometric_blood_pressure_averages(
+        frame, mappings=(mapping,), **kwargs
+    )
+
+
+def test_derive_oscillometric_blood_pressure_falls_back_per_row() -> None:
+    frame = _cross_device_frame()
+
+    result = _derive_bp(frame)
+
+    # Same values as the per-row helper, under this helper's column names.
+    expected = add_blood_pressure_averages(frame)
+    for name, expected_name in (
+        ("BPXOSY_AVG", "BP_SYSTOLIC_AVG"),
+        ("BPXODI_AVG", "BP_DIASTOLIC_AVG"),
+        ("BPXOPLS_AVG", "BP_PULSE_AVG"),
+    ):
+        pd.testing.assert_series_equal(
+            result.data[name], expected[expected_name], check_names=False
+        )
+    # Row 1: reading 4 averaged, zero diastolic reading dropped.
+    assert result.data["BPXOSY_AVG"].iloc[0] == pytest.approx((120 + 124 + 128) / 3)
+    assert result.data["BPXODI_AVG"].iloc[0] == 72.0
+    assert result.data.loc[:, frame.columns].equals(frame)
+
+    report = result.report.set_index("feature")
+    assert report["status"].tolist() == ["derived_with_fallback"] * 3
+    systolic = report.loc["BPXOSY_AVG"]
+    assert systolic["used_fallback_variables"] == "BPXSY1; BPXSY2; BPXSY3; BPXSY4"
+    assert systolic["used_variables"] == (
+        "BPXOSY1; BPXOSY2; BPXOSY3; BPXSY1; BPXSY2; BPXSY3; BPXSY4"
+    )
+    assert systolic["message"].startswith("Fallback variables used for 3 of 6 rows")
+
+
+def test_derive_oscillometric_blood_pressure_keeps_rows_without_systolic() -> None:
+    """Diastolic and pulse means stay when only the systolic readings are missing."""
+
+    nan = float("nan")
+    frame = pd.DataFrame(
+        {
+            **{f"BPXOSY{n}": [nan, nan] for n in (1, 2, 3)},
+            **{f"BPXODI{n}": [80.0, 82.0] for n in (1, 2, 3)},
+            **{f"BPXOPLS{n}": [70.0, 72.0] for n in (1, 2, 3)},
+        }
+    )
+    auscultatory = {
+        **{f"BPXSY{n}": [nan, 120.0] for n in (1, 2, 3)},
+        **{f"BPXDI{n}": [nan, 76.0] for n in (1, 2, 3)},
+        "BPXPLS": [64.0, 66.0],
+    }
+
+    single = _derive_bp(frame)
+    both = _derive_bp(frame.assign(**auscultatory))
+
+    assert single.data["BPXODI_AVG"].tolist() == [80.0, 82.0]
+    assert single.data["BPXOPLS_AVG"].tolist() == [70.0, 72.0]
+    # Row 2 has a usable auscultatory systolic mean, so all three outputs
+    # come from that device.
+    assert both.data["BPXODI_AVG"].tolist() == [80.0, 76.0]
+    assert both.data["BPXOPLS_AVG"].tolist() == [70.0, 66.0]
+
+
+def test_derive_oscillometric_blood_pressure_fourth_reading_is_optional() -> None:
+    frame = _cross_device_frame().loc[[0, 1]]
+    auscultatory = [column for column in frame if not column.startswith("BPXO")]
+    frame = frame[auscultatory].drop(columns=["BPXSY4", "BPXDI4"])
+
+    result = _derive_bp(frame)
+
+    assert result.data["BPXOSY_AVG"].tolist() == [122.0, 134.0]
+    assert result.data["BPXODI_AVG"].tolist() == [70.0, 82.0]
+    report = result.report.set_index("feature")
+    assert report.loc["BPXOSY_AVG", "used_variables"] == "BPXSY1; BPXSY2; BPXSY3"
+
+    # Any other absent fallback reading still skips the output.
+    skipped = _derive_bp(frame.drop(columns="BPXSY3"))
+    assert "BPXOSY_AVG" not in skipped.data.columns
+    assert skipped.report["status"].tolist()[0] == "skipped_missing_sources"
+    assert skipped.report["message"].iloc[0].endswith("fallback variables: BPXSY3")
+    with pytest.raises(KeyError, match="BPXSY3"):
+        _derive_bp(frame.drop(columns="BPXSY3"), errors="raise")
