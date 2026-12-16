@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An interrupted or failed download no longer leaves a partial file in the
+  cache that later calls use as a complete table or page. Dropped connections
+  are retried, and XPT files are streamed to disk. Partial files left by older
+  versions are not detected; pass `overwrite=True` to replace one.
+
 ## 0.5.0 (2026-12-16)
 
 ### Added

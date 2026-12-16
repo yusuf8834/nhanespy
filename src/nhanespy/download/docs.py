@@ -7,12 +7,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, urlunparse
 
 from nhanespy.cache import cached_doc_path
+from nhanespy.cache.atomic import atomic_write
 from nhanespy.metadata import TableMetadata
 from nhanespy.options import (
     resolve_cache_dir,
@@ -25,6 +27,7 @@ from nhanespy.options import (
 from .client import (
     DEFAULT_NHANES_BASE_URL,
     NHANESDownloadError,
+    _check_complete,
     _download_error_message,
     _finish_failed_attempt,
     _open_url,
@@ -168,23 +171,20 @@ def _record_from_metadata(
     *,
     source_url: str,
 ) -> CachedHtmlDocument:
+    data: dict[str, Any] = {}
     if metadata_path.exists():
-        data = json.loads(metadata_path.read_text(encoding="utf-8"))
-        return CachedHtmlDocument(
-            source_url=str(data.get("source_url", source_url)),
-            cache_path=cache_path,
-            metadata_path=metadata_path,
-            fetched_at=data.get("fetched_at"),
-            status_code=data.get("status_code"),
-            from_cache=True,
-        )
-
+        try:
+            data = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except ValueError:
+            # Truncated by an interrupted write in NHANESPy 0.5.0 or older.
+            # The sidecar is informational, so the cached page stays usable.
+            pass
     return CachedHtmlDocument(
-        source_url=source_url,
+        source_url=str(data.get("source_url", source_url)),
         cache_path=cache_path,
         metadata_path=metadata_path,
-        fetched_at=None,
-        status_code=None,
+        fetched_at=data.get("fetched_at"),
+        status_code=data.get("status_code"),
         from_cache=True,
     )
 
@@ -196,10 +196,8 @@ def _write_metadata(record: CachedHtmlDocument) -> None:
         "status_code": record.status_code,
         "cache_path": str(record.cache_path),
     }
-    record.metadata_path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
+    with atomic_write(record.metadata_path) as file:
+        file.write(json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
 
 
 def cache_html_document(
@@ -280,9 +278,11 @@ def cache_html_document(
         try:
             with opener(normalized_url, resolved_timeout) as response:
                 payload = response.read()
+                _check_complete(response, len(payload))
                 status_code = _response_status(response)
             fetched_at = datetime.now(timezone.utc).isoformat()
-            cache_path.write_bytes(payload)
+            with atomic_write(cache_path) as file:
+                file.write(payload)
             record = CachedHtmlDocument(
                 source_url=normalized_url,
                 cache_path=cache_path,
@@ -293,7 +293,7 @@ def cache_html_document(
             )
             _write_metadata(record)
             return record
-        except (OSError, HTTPError, URLError) as exc:
+        except (OSError, HTTPError, URLError, IncompleteRead) as exc:
             last_error = exc
             if not _finish_failed_attempt(exc):
                 break

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 import unittest
 from collections.abc import Iterator
@@ -39,21 +40,10 @@ def workspace_temp_dir() -> Iterator[Path]:
         shutil.rmtree(root, ignore_errors=True)
 
 
-class FakeResponse:
+class FakeResponse(io.BytesIO):
     """Small context-manager response for mocked downloads."""
 
-    def __init__(self, payload: bytes, *, status: int = 200) -> None:
-        self.payload = payload
-        self.status = status
-
-    def __enter__(self) -> FakeResponse:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self.payload
+    status = 200
 
 
 class PackageOptionsTests(unittest.TestCase):

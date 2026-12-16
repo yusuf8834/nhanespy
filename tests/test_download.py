@@ -40,20 +40,8 @@ def workspace_temp_dir() -> Iterator[str]:
         shutil.rmtree(root, ignore_errors=True)
 
 
-class FakeResponse:
+class FakeResponse(io.BytesIO):
     """Small context-manager response for mocked downloads."""
-
-    def __init__(self, payload: bytes) -> None:
-        self.payload = payload
-
-    def __enter__(self) -> FakeResponse:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self.payload
 
 
 class DownloadCacheTests(unittest.TestCase):

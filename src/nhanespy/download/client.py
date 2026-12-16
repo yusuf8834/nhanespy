@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 import time
 from collections.abc import Callable
+from http.client import IncompleteRead
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
@@ -13,6 +15,7 @@ from urllib.request import urlopen
 import pandas as pd
 
 from nhanespy.cache import cached_xpt_path
+from nhanespy.cache.atomic import atomic_write
 from nhanespy.metadata import TableMetadata
 from nhanespy.options import (
     DEFAULT_NHANES_BASE_URL,
@@ -33,6 +36,8 @@ class NHANESParseError(RuntimeError):
 
 
 UrlOpener = Callable[[str, float], BinaryIO]
+
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def normalize_nhanes_url(url: str, *, base_url: str | None = None) -> str:
@@ -123,6 +128,23 @@ def _finish_failed_attempt(exc: BaseException) -> bool:
     )
 
 
+def _check_complete(response: BinaryIO, received: int) -> None:
+    """Raise if fewer bytes arrived than the ``Content-Length`` header promised.
+
+    ``http.client`` does not report this itself when a body is read in chunks.
+    """
+
+    headers = getattr(response, "headers", None)
+    try:
+        expected = int(headers["Content-Length"])
+    except (KeyError, TypeError, ValueError):
+        return
+    if received < expected:
+        raise ConnectionError(
+            f"Connection closed after {received} of {expected} bytes"
+        )
+
+
 _PUBLIC_DATA = "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public"
 _ZIP = "a ZIP archive"
 _ZIP_FOLDER = "a folder of thousands of ZIP files"
@@ -154,7 +176,7 @@ def _reject_unloadable_url(url: str) -> None:
     """Raise if ``url`` is a ZIP archive, an FTP folder, or a huge XPT file.
 
     Huge files are recognized by CDC's ``LargeDataFiles`` folder, not by table
-    name, so files CDC adds there later are refused too. Downloads are read
+    name, so files CDC adds there later are refused too. Tables are parsed
     into memory as a whole, which these files would exhaust.
     """
 
@@ -218,6 +240,10 @@ def download_xpt_file(
 ) -> Path:
     """Download an NHANES XPT file into the local cache.
 
+    The cache file appears only once the download is complete, so a failed or
+    interrupted download is repeated by the next call. With ``overwrite=True``
+    it leaves the previous copy in place.
+
     Parameters
     ----------
     url
@@ -265,11 +291,14 @@ def download_xpt_file(
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
         try:
-            with opener(normalized_url, resolved_timeout) as response:
-                payload = response.read()
-            destination.write_bytes(payload)
+            with (
+                opener(normalized_url, resolved_timeout) as response,
+                atomic_write(destination) as file,
+            ):
+                shutil.copyfileobj(response, file, _DOWNLOAD_CHUNK_BYTES)
+                _check_complete(response, file.tell())
             return destination
-        except (OSError, HTTPError, URLError) as exc:
+        except (OSError, HTTPError, URLError, IncompleteRead) as exc:
             last_error = exc
             if not _finish_failed_attempt(exc):
                 break
